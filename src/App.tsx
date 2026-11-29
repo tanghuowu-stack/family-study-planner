@@ -385,7 +385,13 @@ export default function App() {
   // 结束长期重复任务：今天起不再排期，但任务本体保留、历史记录与统计月历卡片继续可见（区别于删除的软删）
   const endTask = async (task: Task) => { if (!confirm(`今天起不再安排"${task.title}"吗？历史记录和打卡月历都会保留，之后可以用"继续安排"恢复。`)) return; const { synced } = await repo().endRecurring(task.id); refresh(); if (synced) notify("今天起不再安排"); else notifyFailure("⚠️ 已保存到本地，未同步云端，请检查网络"); };
   // 延长周期：只改 recurrence.endDate，不建新任务——替代"到期后手动新建同名任务续期"
-  const extendTask = (task: Task) => setExtendTarget(task);
+  const extendTask = async (task: Task) => {
+    // 每周几次没有结束日可选：直接恢复成每周照常出现
+    if (task.timeType !== "weeklyTimes") return setExtendTarget(task);
+    const { synced } = await repo().extendRecurring(task.id, undefined);
+    refresh();
+    if (synced) notify("已继续安排，每周照常出现"); else notifyFailure("⚠️ 已保存到本地，未同步云端，请检查网络");
+  };
   const confirmExtend = async (newEndDate: string | undefined) => {
     if (!extendTarget) return;
     const { synced } = await repo().extendRecurring(extendTarget.id, newEndDate);

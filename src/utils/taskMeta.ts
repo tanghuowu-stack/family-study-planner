@@ -40,10 +40,12 @@ export const isOccurrenceSchedule = (task: { schedulePattern?: SchedulePattern; 
  * 任务管理页与今日页任务操作菜单共用本判定，避免两处各写一套条件、行为不一致（2026-07-20）。
  */
 export const canEndRecurring = (
-  task: { timeType: TaskTimeType; schedulePattern?: SchedulePattern; recurrence?: { endDate?: string } },
+  task: { timeType: TaskTimeType; schedulePattern?: SchedulePattern; recurrence?: { endDate?: string }; endDate?: string },
   today: string = todayKey(),
 ) =>
-  task.timeType === "recurring"
+  // 每周几次（2026-11-30）：不设结束日，每周重新开始，只有家长点“今天起不再安排”才停（结束日记到昨天）
+  (task.timeType === "weeklyTimes" && (!task.endDate || task.endDate >= today))
+  || task.timeType === "recurring"
   && !!task.schedulePattern && ["dailyRecurring", "weeklyRecurring"].includes(task.schedulePattern)
   && !!task.recurrence
   && (!task.recurrence.endDate || task.recurrence.endDate >= today);
@@ -56,10 +58,12 @@ export const canEndRecurring = (
  * 解决"任务到期后用户手动新建同名任务续期"的根源问题（2026-08-04）。
  */
 export const canExtendRecurring = (
-  task: { timeType: TaskTimeType; schedulePattern?: SchedulePattern; recurrence?: { endDate?: string } },
+  task: { timeType: TaskTimeType; schedulePattern?: SchedulePattern; recurrence?: { endDate?: string }; endDate?: string },
   today: string = todayKey(),
 ) =>
-  task.timeType === "recurring"
+  // 每周几次已经停了的：“继续安排”= 去掉结束日，下周起照常出现
+  (task.timeType === "weeklyTimes" && !!task.endDate && task.endDate < today)
+  || task.timeType === "recurring"
   && !!task.schedulePattern && ["dailyRecurring", "weeklyRecurring"].includes(task.schedulePattern)
   && !!task.recurrence
   && !!task.recurrence.endDate && task.recurrence.endDate < today;

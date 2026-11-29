@@ -333,7 +333,6 @@ export function TaskForm({ task, initialDate = todayKey(), onClose, onSave, onCo
     if ((draft.timeType === "dateRange" || (draft.timeType === "recurring" && ["dateRangeDaily", "dateRangeWeekdays"].includes(draft.schedulePattern ?? ""))) && (!draft.startDate || !draft.endDate || draft.startDate > draft.endDate)) return setError("开始和截止日期不正确");
     if (draft.timeType === "recurring" && draft.schedulePattern === "specificDates" && !draft.specificDates?.length) return setError("请至少填写一个指定日期");
     if (draft.timeType === "weeklyTimes" && (!draft.startDate || !(draft.weeklyQuota?.targetCount && draft.weeklyQuota.targetCount >= 1))) return setError("请填写每周几次和从哪天开始");
-    if (draft.timeType === "weeklyTimes" && draft.endDate && draft.startDate && draft.endDate < draft.startDate) return setError("结束日期不能早于开始日期");
     if (draft.timeType === "recurring" && draft.schedulePattern === "weeklyRecurring" && !draft.recurrence?.weekdays?.length) return setError("请至少选择一个重复星期");
     if (draft.timeType === "assignmentWindow" && (!draft.assignmentWindow?.startDate || !draft.assignmentWindow.endDate || draft.assignmentWindow.startDate > draft.assignmentWindow.endDate)) return setError("作业周期不正确");
     setSaving(true);
@@ -344,7 +343,9 @@ export function TaskForm({ task, initialDate = todayKey(), onClose, onSave, onCo
     const practice = draft.timeType === "weeklyTimes"
       ? { practicePoints: practiceSettings.points, practiceExtraScores: practiceSettings.extraScores }
       : { practicePoints: undefined, practiceExtraScores: undefined };
-    const cleaned = { ...draft, ...practice, title: draft.title.trim(), checklistItems: draft.timeType === "weeklyTimes" ? undefined : draft.checklistItems?.filter((item) => item.title.trim()).map((item, index) => ({ ...item, title: item.title.trim(), sortOrder: index })), weekStart: normalizedWeek ? getWeekStartKey(normalizedWeek) : undefined };
+    // 每周几次保存时去掉结束日（每周照常出现）；已经“不再安排”的保留，恢复用“继续安排”
+    const weeklyEnd = draft.timeType === "weeklyTimes" ? { endDate: task?.timeType === "weeklyTimes" && task.endDate && task.endDate < todayKey() ? task.endDate : undefined } : {};
+    const cleaned = { ...draft, ...practice, ...weeklyEnd, title: draft.title.trim(), checklistItems: draft.timeType === "weeklyTimes" ? undefined : draft.checklistItems?.filter((item) => item.title.trim()).map((item, index) => ({ ...item, title: item.title.trim(), sortOrder: index })), weekStart: normalizedWeek ? getWeekStartKey(normalizedWeek) : undefined };
     try {
       await onSave(cleaned);
       if (mode === "continue" && !task && onContinue) onContinue(carryFrom(cleaned), cleaned.title || subCategoryLabel(cleaned.mainCategory, cleaned.subCategory));
@@ -516,9 +517,9 @@ function WeeklyTimesFields({ draft, set, input, label, chip }: { draft: TaskDraf
         <div className="flex flex-wrap gap-1.5">{WEEKLY_UNITS.map((unit) => <button key={unit} type="button" onClick={() => update({ unit })} className={chip(quota.unit === unit)}>{unit}</button>)}</div>
       </div>
     </div>
+    {/* 每周几次不设结束日（2026-11-30 用户：没做完也每周重新开始），要停用任务菜单里的“今天起不再安排” */}
     <div className="grid grid-cols-2 gap-2">
       <label className={label}>从哪天开始<input type="date" required value={draft.startDate ?? ""} onChange={(e) => set("startDate", e.target.value || undefined)} className={input} /></label>
-      <label className={label}>到哪天结束（可不填）<input type="date" value={draft.endDate ?? ""} min={draft.startDate} onChange={(e) => set("endDate", e.target.value || undefined)} className={input} /></label>
     </div>
     {/* 修改每次分值、多做设置只在 Mac 上（§7） */}
     {isParentDevice() && <PracticePointsFields draft={draft} set={set} label={label} chip={chip} />}

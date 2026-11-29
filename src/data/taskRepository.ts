@@ -547,8 +547,10 @@ export const taskRepository = {
   async endRecurring(id: string, today: string = todayKey()): Promise<TaskWriteResult> {
     const task = await db.tasks.get(id);
     if (!task) throw new Error("找不到要结束的任务");
-    if (!task.recurrence) throw new Error("该任务不是重复任务，无法结束");
     const yesterday = toDateKey(addDays(parseISO(today), -1));
+    // 每周几次：结束日记到昨天，今天起不再出现；以前记的次数、积分都保留（2026-11-30）
+    if (isWeeklyTimes(task)) return this.update(id, { endDate: task.endDate && task.endDate < yesterday ? task.endDate : yesterday });
+    if (!task.recurrence) throw new Error("该任务不是重复任务，无法结束");
     return this.update(id, { recurrence: { ...task.recurrence, endDate: yesterday } });
   },
 
@@ -620,6 +622,8 @@ export const taskRepository = {
   async extendRecurring(id: string, newEndDate: string | undefined, today: string = todayKey()): Promise<TaskWriteResult> {
     const task = await db.tasks.get(id);
     if (!task) throw new Error("找不到要延长的任务");
+    // 每周几次：去掉结束日，每周照常出现（不设结束日）
+    if (isWeeklyTimes(task)) return this.update(id, { endDate: undefined });
     if (!task.recurrence) throw new Error("该任务不是重复任务，无法延长");
     if (newEndDate && newEndDate < today) throw new Error("延长的结束日期不能早于今天");
     return this.update(id, { recurrence: { ...task.recurrence, endDate: newEndDate } });

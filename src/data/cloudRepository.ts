@@ -574,6 +574,14 @@ export const cloudRepository = {
 
   async refreshFromCloud(): Promise<void> {
     if (!_familyId) return;
+    // 记账同步一开始就单独跑、和任务拉取并行（2026-11-30：原来排在最后，前面任何一步出错或卡住，
+    // 记账就被跳过——Mac 兑现的记录一直没自动传上去，手机也不自动更新）。出错单独提示，不挡其他数据
+    const ledger = syncLedgerEntries().catch((e) => notifySyncError("记账云端同步失败", e));
+    try { await cloudRepository.refreshTasksFromCloud(); } finally { await ledger; }
+  },
+
+  async refreshTasksFromCloud(): Promise<void> {
+    if (!_familyId) return;
     // fetchAndCacheTasks / fetchOccurrences 内部已按 LWW 写入本地缓存，此处不再重复 bulkPut
     // （否则会用云端旧值无条件覆盖，绕过 LWW 保护）
     await Promise.all([
@@ -615,8 +623,6 @@ export const cloudRepository = {
         await db.courses.clear().catch(() => {});
         if (courses.length > 0) await db.courses.bulkPut(courses).catch(() => {});
       }
-
-      await syncLedgerEntries().catch((e) => notifySyncError("记账云端同步失败", e));
     }
   },
 

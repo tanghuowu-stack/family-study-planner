@@ -8,7 +8,7 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const cloud = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, settingWrites: [] as { key: string; value: unknown }[] }));
+const cloud = vi.hoisted(() => ({ settings: {} as Record<string, unknown>, settingWrites: [] as { key: string; value: unknown }[], failTables: [] as string[] }));
 
 vi.mock("../supabase", () => {
   const query = (table: string) => {
@@ -17,7 +17,7 @@ vi.mock("../supabase", () => {
       eq: (column: string, value: unknown) => { filters[column] = value; return builder; },
       order: () => builder,
       maybeSingle: () => Promise.resolve({ data: table === "app_settings" && typeof filters.key === "string" && filters.key in cloud.settings ? { value: cloud.settings[filters.key as string] } : null, error: null }),
-      then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve, reject),
+      then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => (cloud.failTables.includes(table) ? Promise.reject(new Error(`${table} 断网`)) : Promise.resolve({ data: [], error: null })).then(resolve, reject),
     };
     return builder;
   };
@@ -58,6 +58,7 @@ const ledgerWrites = () => cloud.settingWrites.filter((write) => write.key === L
 beforeEach(async () => {
   cloud.settings = {};
   cloud.settingWrites = [];
+  cloud.failTables = [];
   await Promise.all([db.ledgerEntries.clear(), db.tasks.clear()]);
   cloudRepository.setFamilyId(FAMILY);
 });
@@ -93,6 +94,13 @@ describe("日常写入与拉取", () => {
     const after = cloudEntries();
     expect(after.map((e) => e.id)).toEqual(["deleted-remotely", "local-only", "newer-local", "older-local", "remote-only"]);
     expect(after.find((e) => e.id === "newer-local")?.amountCents).toBe(700);
+  });
+
+  it("拉任务出错也照样同步记账（记账不排在最后、不被前面的步骤挡住）", async () => {
+    await db.ledgerEntries.put(expense("mac-redeem", "2026-11-30T02:00:00.000Z", { type: "allowance", content: "兑现 64 分", category: undefined, createdBy: "parent", amountCents: 6400 }));
+    cloud.failTables = ["tasks"];
+    await expect(cloudRepository.refreshFromCloud()).rejects.toThrow("tasks 断网");
+    expect(cloudEntries().map((e) => e.id)).toEqual(["mac-redeem"]);
   });
 
   it("两边一样时不重复上传（不会和 Realtime 来回触发）", async () => {

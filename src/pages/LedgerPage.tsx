@@ -116,6 +116,8 @@ export function LedgerPage({ refreshKey, onChanged, notify }: { refreshKey: numb
     if (id === request.current) setCtx(next);
   };
   useEffect(() => { void reload().catch((error) => console.warn("[ledger] load", error)); }, [refreshKey]);
+  // 每次打开记账页先和云端对一次账（不弹提示），别的设备刚记的马上看得到（2026-11-30）
+  useEffect(() => { void syncLedgerNow().then(() => reload()).catch(() => undefined); }, []);
 
   const changed = (message?: string) => { if (message) notify(message); onChanged(); void reload(); };
 

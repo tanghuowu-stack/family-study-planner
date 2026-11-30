@@ -616,7 +616,7 @@ export const cloudRepository = {
         if (courses.length > 0) await db.courses.bulkPut(courses).catch(() => {});
       }
 
-      await syncLedgerEntries().catch((e) => console.warn("[cloudRepository] 同步记账记录失败", e));
+      await syncLedgerEntries().catch((e) => notifySyncError("记账云端同步失败", e));
     }
   },
 

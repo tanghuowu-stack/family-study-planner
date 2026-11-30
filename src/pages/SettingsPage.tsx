@@ -108,6 +108,7 @@ export function SettingsPage({ refreshKey, onImported, notify, cloudMode, onAuth
         <div className="mt-1 divide-y">{logs.length ? logs.map((log) => <details key={log.id} className="py-2 text-sm"><summary className="flex cursor-pointer list-none items-center gap-2"><span className="min-w-0 flex-1"><span className="font-medium">{actionLabel(log.actionType)}</span><span className="ml-2 text-muted">{log.entityTitle ?? log.entityId ?? "系统数据"}</span><span className="ml-2 text-[13px] text-stone-400">{new Date(log.createdAt).toLocaleString("zh-CN")} · {log.deviceLabel} · {log.browser}</span></span>{canUndoActivityLog(log) && <button onClick={(event) => { event.preventDefault(); event.stopPropagation(); void handleUndo(log); }} disabled={undoingId === log.id} className="shrink-0 rounded-lg border border-stone-200 px-2 py-1 text-[13px] font-medium text-stone-600 hover:bg-mint/40 disabled:opacity-50">{undoingId === log.id ? "撤回中…" : "撤回"}</button>}</summary><pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-stone-50 p-3 text-[13px] text-stone-500">{JSON.stringify({ before: log.beforeSnapshot, after: log.afterSnapshot }, null, 2)}</pre></details>) : <p className="py-5 text-sm text-stone-400">暂无操作记录</p>}</div>
       </SettingRow>
     </div>
+    <p data-testid="build-version" className="mt-6 text-center text-[12px] text-stone-400">版本 {__BUILD_TIME__}</p>
   </main>;
 }
 

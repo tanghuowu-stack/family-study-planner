@@ -4,6 +4,7 @@
 
 ## 2026-11-30
 
+- **记账改用设置同步，Mac 兑现的积分和资产同步到手机、iPad**（用户：Mac 兑现了，手机和 iPad 还是待兑现 64 分）：原因是云端 `ledger_entries` 表一直不存在（接口报 PGRST205，迁移执行多次后仍是这样），所有记账记录只存在记的那台设备上。用户选了改用设置同步：全部记录存 app_settings `ledger_entries_v1`，逐条合并（同一 id 取较新的、各自新加的都保留、软删跟着合并），每台设备记一笔和每次拉取都“读云端 → 合并 → 补本地 → 补云端”，两边一样不写；各台设备已有的本地记录在下次同步时自动上传。维护面板上传 / 下载同步改。删掉不再用的表映射（`ledgerEntryToRow` / `rowToLedgerEntry` / `guardedCloudWrite`）。ledgerRows 测试改写（9 个），npm test 442 全过、`tsc -b` 通过。TASK_10 §8 / §9、TASK_09、PROJECT_GUIDE、ARCHITECTURE_RULES 同步。
 - **每周几次每周重新开始，不再有结束日**（用户：小白鸥上周没做完，这周不出现了）：原因不是没做完，而是新建时“到哪天结束”填了 11/29（上周日），过了结束日就不再出现。现在每周几次表单去掉结束日，保存时清掉（已经“不再安排”的保留）；上周没做完就是没积分，新的一周照常从 0 开始。要停用任务菜单“今天起不再安排”（结束日记到昨天，以前的次数和积分保留），停了的可以“继续安排”（去掉结束日，不弹日期框）。`canEndRecurring` / `canExtendRecurring`、`taskRepository.endRecurring` / `extendRecurring` 支持每周几次。新增 weeklyContinue 2 个测试，npm test 439 全过、`tsc -b` 通过。style.md 表单一节同步。
 
 ## 2026-11-28

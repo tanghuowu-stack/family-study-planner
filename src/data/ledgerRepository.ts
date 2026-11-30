@@ -1,35 +1,29 @@
 /**
  * 记账记录的存取（TASK_10）。
  *
- * 孩子（iPad）和家长（Mac）会同时记账，所以不能像积分账本那样整包存进 app_settings 的一个 jsonb（整包 LWW 会互相覆盖）。
- * 每条记录是 ledger_entries 表的一行：本地 Dexie 先写（页面只读本地），云端模式下再 upsert；
- * 拉取时按 updatedAt 做 LWW 合并（cloudRepository.refreshFromCloud → fetchLedgerEntries）。删除一律软删（deletedAt）。
+ * 孩子（iPad）和家长（Mac）会同时记账。原计划每条一行存 ledger_entries 表，但现网这张表一直建不出来（2026-11-30），
+ * 改为全部记录存 app_settings 的 `ledger_entries_v1`，**逐条合并**（同一 id 取较新的，各自新加的都保留），
+ * 不是整包覆盖：本地 Dexie 先写（页面只读本地），再走 cloudRepository.syncLedgerEntries 合并上传；
+ * 拉取（refreshFromCloud）也走同一个合并。删除一律软删（deletedAt）。
  *
  * 月利率等设置很少改、只有家长改，存 app_settings 的 `ledger_settings_v1`。
  */
 import { db } from "./db";
 import { isCloudMode } from "./repositoryProvider";
-import { cloudRepository, guardedCloudWrite, notifySyncError } from "./cloudRepository";
+import { notifySyncError, syncLedgerEntries } from "./cloudRepository";
 import { loadJsonSetting, peekJsonSetting, saveJsonSetting } from "./appSettingsRepository";
-import { supabase } from "../lib/supabase";
-import { LEDGER_TABLE, ledgerEntryToRow } from "../lib/ledgerRows";
 import { defaultLedgerSettings, type LedgerEntry, type LedgerSettings, type RateChange } from "../utils/ledger";
 
 export async function listLedgerEntries(): Promise<LedgerEntry[]> {
   return db.ledgerEntries.toArray();
 }
 
-/** 写一条（新建、修改、软删都走这里）。本地先写；云端失败返回 false（数据已在本地，下次拉取时会补传新记录） */
+/** 写一条（新建、修改、软删都走这里）。本地先写；云端失败返回 false（数据已在本地，下次同步会补传） */
 export async function putLedgerEntry(entry: LedgerEntry): Promise<boolean> {
   await db.ledgerEntries.put(entry);
-  const familyId = cloudRepository.getFamilyId();
-  if (!isCloudMode() || !supabase || !familyId) return true;
+  if (!isCloudMode()) return true;
   try {
-    await guardedCloudWrite([entry.id], async () => {
-      const latest = (await db.ledgerEntries.get(entry.id)) ?? entry;
-      const { error } = await supabase!.from(LEDGER_TABLE).upsert(ledgerEntryToRow(latest, familyId), { onConflict: "id" });
-      if (error) throw error;
-    });
+    await syncLedgerEntries();
     return true;
   } catch (e) {
     notifySyncError("记账云端同步失败", e);

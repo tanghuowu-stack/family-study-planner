@@ -8,7 +8,7 @@ import { db } from "../data/db";
 import type { Task, TaskOccurrenceStatus, PlanPeriod, Course, ActivityLog } from "../types/task";
 import { isOccurrenceSchedule } from "../utils/taskMeta";
 import { supabase } from "./supabase";
-import { LEDGER_TABLE, ledgerEntryToRow } from "./ledgerRows";
+import { syncLedgerEntries } from "../data/cloudRepository";
 
 export interface UploadResult {
   tasks: number;
@@ -296,8 +296,9 @@ export async function uploadLocalDataToCloud(familyId: string): Promise<UploadRe
   }));
   result.courses = await upsertChunked("courses", courseRows, "id");
 
-  // ── 5.6 上传 ledger_entries（记账，TASK_10）：映射与日常写入共用 lib/ledgerRows ──
-  result.ledgerEntries = await upsertChunked(LEDGER_TABLE, ledgerEntries.map((entry) => ledgerEntryToRow(entry, familyId)), "id");
+  // ── 5.6 记账（TASK_10，2026-11-30 起存 app_settings）：和日常同步同一个逐条合并 ──
+  await syncLedgerEntries();
+  result.ledgerEntries = ledgerEntries.length;
 
   // ── 6. 上传 activity_logs ──────────────────────────────────────
   // 2026-08-12 启用：改用 ignoreDuplicates（ON CONFLICT DO NOTHING），不再依赖

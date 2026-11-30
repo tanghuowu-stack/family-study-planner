@@ -9,7 +9,7 @@ import { supabase } from "../lib/supabase";
 import { db } from "./db";
 import { rowToChecklistItem, rowToTask } from "../lib/cloudRead";
 import { uploadLocalDataToCloud } from "../lib/cloudUpload";
-import { LEDGER_TABLE, ledgerEntryToRow, rowToLedgerEntry } from "../lib/ledgerRows";
+import { LEDGER_ENTRIES_KEY, ledgerEntriesValue, mergeLedgerEntries, normalizeLedgerEntries } from "../lib/ledgerRows";
 import type {
   Task,
   TaskDraft,
@@ -87,14 +87,6 @@ function endCloudWrite(keys: string[]): void {
 export function createPullGuard(): (id: string) => boolean {
   const seqAtFetchStart = writeSeq;
   return (id) => inflightWrites.has(id) || (lastWriteSeq.get(id) ?? 0) > seqAtFetchStart;
-}
-
-/**
- * 一次普通（不排队）的云端写入，写的过程中这些 id 受拉取保护（见 createPullGuard）。记账记录用它。
- */
-export async function guardedCloudWrite<T>(keys: string[], job: () => Promise<T>): Promise<T> {
-  beginCloudWrite(keys);
-  try { return await job(); } finally { endCloudWrite(keys); }
 }
 
 /**
@@ -502,28 +494,40 @@ async function fetchOccurrences(familyId: string): Promise<TaskOccurrenceStatus[
 }
 
 /**
- * 记账记录（TASK_10）：按 updatedAt 做 LWW 合并进本地（软删除跟着 deletedAt 走）；
- * 本地有、云端没有的（上次上传失败的新记录）顺手补传。只补"云端没有"的，不补"本地更新"的——
- * 云端触发器会把 updated_at 改成服务器时间，设备时钟快一点就会每次拉取都重传、触发 Realtime 回声循环。
- * 表还没建（迁移没执行）时只打警告，不影响其他数据。
+ * 记账记录同步（TASK_10，2026-11-30 起存在 app_settings 的 `ledger_entries_v1`，见 lib/ledgerRows.ts）。
+ * 每次：读云端那份 → 和本地逐条合并 → 本地缺的 / 旧的写进本地 → 本地有而云端没有（或更新）的写回云端。
+ * 每台设备都留着自己的全部记录，所以就算两台同时写、一方暂时被盖掉，下一次同步也会补回去。
+ * 所有同步串成一条队列（记一笔、拉取都走这里），不会自己和自己抢。
  */
-async function fetchLedgerEntries(familyId: string): Promise<void> {
-  if (!supabase) return;
-  const beingWritten = createPullGuard();
-  const { data, error } = await supabase.from(LEDGER_TABLE).select("*").eq("family_id", familyId);
-  if (error || !data) {
-    if (error) console.warn("[cloudRepository] 读取云端记账记录失败", error.message);
-    return;
-  }
-  const remote = data.map(rowToLedgerEntry);
-  await lwwMerge(db.ledgerEntries, remote, beingWritten).catch(() => {});
-  const remoteIds = new Set(remote.map((entry) => entry.id));
-  const missing = (await db.ledgerEntries.toArray()).filter((entry) => !remoteIds.has(entry.id) && !beingWritten(entry.id));
-  if (missing.length === 0) return;
-  await guardedCloudWrite(missing.map((entry) => entry.id), async () => {
-    const { error: upsertError } = await supabase!.from(LEDGER_TABLE).upsert(missing.map((entry) => ledgerEntryToRow(entry, familyId)), { onConflict: "id" });
-    if (upsertError) console.warn("[cloudRepository] 补传记账记录失败", upsertError.message);
+let ledgerSyncChain: Promise<unknown> = Promise.resolve();
+
+async function runLedgerSync(): Promise<void> {
+  const familyId = _familyId;
+  if (!supabase || !familyId) return;
+  const { data, error } = await supabase.from("app_settings").select("value").eq("family_id", familyId).eq("key", LEDGER_ENTRIES_KEY).maybeSingle();
+  if (error) throw error;
+  const remote = normalizeLedgerEntries(data?.value);
+  const local = await db.ledgerEntries.toArray();
+  const merged = mergeLedgerEntries(remote, local);
+  // 写本地：在事务里再读一次，只写比本地当前更新的（同步途中又记了一笔不会被旧值盖掉）
+  await db.transaction("rw", db.ledgerEntries, async () => {
+    const current = new Map((await db.ledgerEntries.toArray()).map((entry) => [entry.id, entry]));
+    const fresher = remote.filter((entry) => { const mine = current.get(entry.id); return !mine || (entry.updatedAt ?? "") > (mine.updatedAt ?? ""); });
+    if (fresher.length > 0) await db.ledgerEntries.bulkPut(fresher);
   });
+  const remoteById = new Map(remote.map((entry) => [entry.id, entry.updatedAt]));
+  if (merged.every((entry) => remoteById.get(entry.id) === entry.updatedAt)) return;
+  const { error: saveError } = await supabase.from("app_settings").upsert(
+    { family_id: familyId, key: LEDGER_ENTRIES_KEY, value: ledgerEntriesValue(merged), updated_at: new Date().toISOString() },
+    { onConflict: "family_id,key" },
+  );
+  if (saveError) throw saveError;
+}
+
+export function syncLedgerEntries(): Promise<void> {
+  const run = ledgerSyncChain.then(runLedgerSync, runLedgerSync);
+  ledgerSyncChain = run.catch(() => {});
+  return run;
 }
 
 // ─── cloudRepository object ──────────────────────────────────────────────────
@@ -612,7 +616,7 @@ export const cloudRepository = {
         if (courses.length > 0) await db.courses.bulkPut(courses).catch(() => {});
       }
 
-      await fetchLedgerEntries(_familyId);
+      await syncLedgerEntries().catch((e) => console.warn("[cloudRepository] 同步记账记录失败", e));
     }
   },
 

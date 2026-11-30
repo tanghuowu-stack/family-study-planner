@@ -107,11 +107,14 @@ iPad 上按钮和输入框不小于 44px。
 
 ## 8. 数据
 
-- 记账记录孩子和家长会在不同设备上同时写，不能存进 app_settings 的单个 jsonb（整包 LWW 会互相覆盖）。
-  新表 `ledger_entries`，每条记录一行，带 `updated_at`、`deleted_at`，走现有 LWW 同步和软删除：
-  本地 Dexie（`ledgerEntries` 表，版本 10）先写、页面只读本地，云端模式再 upsert；拉取时按 updatedAt 合并，
-  本地有、云端没有的新记录补传。迁移脚本 `docs/supabase-migration-ledger.sql`（幂等，不改现有数据，含 RLS 与 realtime）。
-- 字段映射只有一份（`lib/ledgerRows.ts`），日常写入、日常拉取、维护面板上传、维护面板下载都用它；往返对照测试 `lib/__tests__/ledgerRows.test.ts`。
+- 记账记录孩子和家长会在不同设备上同时写。原计划新建 `ledger_entries` 表、每条一行（迁移脚本 `docs/supabase-migration-ledger.sql`），
+  但现网执行后接口一直报“找不到表”（PGRST205），记账从没同步过（Mac 兑现了，手机、iPad 看不到）。
+  **2026-11-30 用户选择改用设置同步**：全部记录存 app_settings 的 `ledger_entries_v1`（`{ version: 1, entries: [...] }`），
+  **逐条合并**而不是整包覆盖——同一 id 取 `updatedAt` 较新的，各自新加的都保留，软删（`deletedAt`）跟着合并。
+  本地 Dexie（`ledgerEntries` 表）先写、页面只读本地；记一笔和每次拉取都走 `cloudRepository.syncLedgerEntries`：
+  读云端那份 → 和本地合并 → 本地缺的 / 旧的写进本地 → 本地有而云端没有（或更新）的写回云端，两边一样时不写（不和 Realtime 来回触发）。
+  已知边界：两台设备几乎同时写时，后写的会暂时盖掉先写的那条，但先写的设备本地还留着，下一次同步（打开、切回、Realtime、每 3 分钟）会补回去。
+- 合并、读写格式只有一份（`lib/ledgerRows.ts`），日常同步、维护面板上传、下载都用它；测试 `lib/__tests__/ledgerRows.test.ts`。
 - 余额由记录计算得出，不单独保存可修改的余额。
 - 练习奖励不再取结算快照的金额；待兑现积分由任务完成记录 + 积分账本 + 这里的练习奖励记录算出（不存）。
 - 月利率修改记录存 app_settings `ledger_settings_v1`：`{ rates: [{ from: "YYYY-MM", rate, updatedAt }] }`，两台设备按起始月份合并、同月取较新的。
@@ -124,6 +127,6 @@ iPad 上按钮和输入框不小于 44px。
 | 待兑现积分 | `src/utils/points.ts` `pendingRedeemPoints` |
 | 存取（本地 + 云端）、利率设置 | `src/data/ledgerRepository.ts` |
 | 操作（记一笔、删、兑现积分、确认利息转账、期初、对账调整、改利率） | `src/data/ledgerService.ts` |
-| 行映射 | `src/lib/ledgerRows.ts` |
+| 同步格式与合并 | `src/lib/ledgerRows.ts`、`cloudRepository.syncLedgerEntries` |
 | 页面 | `src/pages/LedgerPage.tsx` |
 | 测试 | `utils/__tests__/ledger.test.ts`、`data/__tests__/ledgerService.test.ts`、`lib/__tests__/ledgerRows.test.ts` |

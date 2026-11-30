@@ -54,10 +54,10 @@ utils/points.ts         每周练习积分的纯计算 + 待兑现积分（pendi
 data/pointsLedger.ts    积分账本（app_settings `points_ledger_v1`：家长奖励、提前完成处理、已庆祝、每周快照只含分值 / 目标），跨设备按 id 合并；旧愿望数据原样带着不读
 data/pointsService.ts   积分读取（含待兑现、兑现记录）、每周快照（周日晚 8 点起，只固定分值和目标）、按显示名套分值预设（只一次）、家长操作、庆祝判定
 utils/ledger.ts         记账规则纯函数（余额、校验与权限、利息按最低日终余额、待转账（只有利息）、本月小结、对账）；兑现积分在 data/ledgerService.ts redeemPoints
-data/ledgerRepository.ts 记账记录存取（Dexie ledgerEntries + Supabase ledger_entries）、月利率设置（app_settings `ledger_settings_v1`）
+data/ledgerRepository.ts 记账记录存取（Dexie ledgerEntries + app_settings `ledger_entries_v1` 逐条合并）、月利率设置（app_settings `ledger_settings_v1`）
 data/ledgerService.ts   记账操作（记一笔、软删、确认转账、期初余额、对账调整、改利率）
 data/schoolSchedule.ts  学校作息时间（课表页右边“作息时间”；按学校作息表写死，改作息改这个文件）
-lib/ledgerRows.ts       ledger_entries 行映射（四个映射面共用这一份）
+lib/ledgerRows.ts       记账同步格式与逐条合并（日常同步、维护面板上传 / 下载共用）
 pages/LedgerPage.tsx    记账页
 utils/device.ts         家长设备判断（maxTouchPoints > 0 = 触摸设备，没有家长功能）
 components/PointsPanel.tsx 今日页表头“上周 / 本周”积分胶囊、一周小结、家长奖励行、积分明细 / 家长奖励对话框；components/Sheet.tsx 弹窗外壳（键盘弹出时停在键盘上方）
@@ -156,7 +156,7 @@ App.tsx                 正式任务动作汇聚点（增删改查、勾选、�
 - **课外**：语文、数学、英语、其他；内容类型有上课、作业、练习、听写、背诵、阅读、其他。阅读只在"课外→其他"下，标题可空，空标题显示"课外·其他｜阅读"。
 - **兴趣班**：钢琴课、游泳课、轮滑课、钢琴练习，以及用户通过加号创建的自定义分类。新建入口不再提供“其他兴趣班”；历史值仍可读取。钢琴课 / 游泳课 / 轮滑课固定算上课；自定义分类看“算作上课”标记（`extraContentType = "class"`，绑定课程时取课程的 isClass）。空标题显示分类名称。
 - **每周练习积分**（2026-11-24）：只有每周几次计分；每项的分值 / 多做是否计分存任务 metadata（`practicePoints` / `practiceExtraScores`）；账本存 `app_settings` 的 `points_ledger_v1`，新建 / 编辑练习时按显示名套分值预设（`PRACTICE_PRESETS`）；给已有任务套一次预设的一次性代码已跑过并删除（`practice_points_preset_v2` 记录留在 app_settings，不再读写）。不改数据库结构。**规则唯一依据：`docs/TASK_09_points.md`**；家长操作只在 Mac（非触摸设备）上。2026-11-24 起积分奖励改为零花钱（小红花、愿望已取消）；2026-11-26 起不再每周自动结算，家长在 Mac 记账页手动兑现。
-- **记账**（2026-11-24，TASK_10）：零钱 / 存款余额由 `ledger_entries` 表的记录算出（每条一行、LWW + 软删，迁移 `docs/supabase-migration-ledger.sql`）；练习奖励、利息先是“待转账”，家长在 Mac 上点“已转账”才入账。**规则唯一依据：`docs/TASK_10_ledger.md`**。
+- **记账**（2026-11-24，TASK_10）：零钱 / 存款余额由记账记录算出（2026-11-30 起存 app_settings `ledger_entries_v1`，逐条合并 + 软删；`ledger_entries` 表现网建不出来，不再使用）；练习奖励、利息先是“待转账”，家长在 Mac 上点“已转账”才入账。**规则唯一依据：`docs/TASK_10_ledger.md`**。
 - **课表、自定义分类与备忘录**：分别存储在现有 `app_settings` 的 `school_timetable_v1` / `custom_task_categories_v1` / `sidebar_memo` 键中，沿用家庭云同步和本地缓存，不需要新增表。课表只突出明天的工作日列。
 - **预览隔离**：`npm run preview:file` 使用 `local-preview` 模式，示例数据和禁用云连接仅作用于预览构建；`npm run build` 为真实项目构建，不包含示例任务。
 - **历史备忘**：`sidebar_memo` 的 jsonb 同时保存当前正文和完成历史，打勾时一次写入完成归档与清空。设置页可恢复或永久删除；最多保留最近 50 条，超出永久移除最早记录（用户明确要求，区别于任务软删除）。恢复追加当前正文、不覆盖已有内容。

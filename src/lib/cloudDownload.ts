@@ -2,7 +2,7 @@ import { supabase } from "./supabase";
 import { db } from "../data/db";
 import type { Task, TaskOccurrenceStatus, PlanPeriod } from "../types/task";
 import { rowToChecklistItem, rowToTask } from "./cloudRead";
-import { LEDGER_TABLE, rowToLedgerEntry } from "./ledgerRows";
+import { LEDGER_ENTRIES_KEY, normalizeLedgerEntries } from "./ledgerRows";
 
 export interface DownloadResult {
   tasks: number;
@@ -27,16 +27,16 @@ export async function downloadCloudDataToLocal(familyId: string): Promise<Downlo
     supabase.from("task_checklist_items").select("*").eq("family_id", familyId).order('sort_order', { ascending: true }),
     supabase.from("task_occurrence_statuses").select("*").eq("family_id", familyId),
     supabase.from("plan_periods").select("*").eq("family_id", familyId),
-    supabase.from(LEDGER_TABLE).select("*").eq("family_id", familyId),
+    supabase.from("app_settings").select("value").eq("family_id", familyId).eq("key", LEDGER_ENTRIES_KEY).maybeSingle(),
   ]);
 
   if (tasksError) throw new Error(`读取云端任务失败: ${tasksError.message}`);
   if (checklistError) throw new Error(`读取云端清单失败: ${checklistError.message}`);
   if (occurrencesError) throw new Error(`读取云端单次状态失败: ${occurrencesError.message}`);
   if (periodsError) throw new Error(`读取云端假期阶段失败: ${periodsError.message}`);
-  // 记账表（TASK_10）读取失败不挡其他数据的下载
+  // 记账（TASK_10，2026-11-30 起存 app_settings）读取失败不挡其他数据的下载
   if (ledgerError) console.warn("[cloudDownload] 读取云端记账记录失败", ledgerError.message);
-  const ledgerEntries = (ledgerData || []).map(rowToLedgerEntry);
+  const ledgerEntries = normalizeLedgerEntries(ledgerData?.value);
 
   // 2. 映射 tasks 和 checklistItems
   const tasks = (tasksData || []).map(rowToTask);

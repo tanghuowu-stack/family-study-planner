@@ -15,6 +15,7 @@ vi.mock("../../lib/supabase", () => {
   const thenable = (value: unknown) => {
     const chain: Record<string, unknown> = {};
     for (const name of ["eq", "in", "order", "gte", "lte", "limit"]) chain[name] = () => chain;
+    chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
     chain.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => Promise.resolve(value).then(resolve, reject);
     return chain;
   };

@@ -1,52 +1,60 @@
 /**
- * 记账记录 ↔ Supabase ledger_entries 行（TASK_10）。
+ * 记账记录 ↔ 云端存储（TASK_10）。
  *
- * ARCHITECTURE_RULES §3.1 的教训是"同一份映射散在 4 个地方，漏一处就静默丢字段"。
- * 记账表只有这一份映射：日常写入（data/ledgerRepository）、日常拉取（cloudRepository.refreshFromCloud）、
- * 维护面板上传（cloudUpload）、维护面板下载（cloudDownload）都调这里的两个函数；
- * 往返对照测试见 lib/__tests__/ledgerRows.test.ts。
+ * ARCHITECTURE_RULES §3.1 的教训是"同一份映射散在几个地方，漏一处就静默丢字段"。
+ * 记账只有这一份：日常同步（cloudRepository.syncLedgerEntries）、维护面板上传（cloudUpload）、
+ * 下载（cloudDownload）都调这里；对照测试见 lib/__tests__/ledgerRows.test.ts。
  */
-import { EXPENSE_CATEGORIES, type ExpenseCategory, type LedgerAccount, type LedgerActor, type LedgerEntry, type LedgerType } from "../utils/ledger";
+import { EXPENSE_CATEGORIES, type ExpenseCategory, type LedgerEntry, type LedgerType } from "../utils/ledger";
 
-export const LEDGER_TABLE = "ledger_entries";
+// ── 记账记录存在 app_settings（2026-11-30）────────────────────────────────────
+// 现网的 ledger_entries 表一直建不出来（执行迁移后接口仍报 PGRST205），用户选了“改用设置同步”：
+// 全部记账记录存在 app_settings 的一个 key 里，但**逐条合并**而不是整包覆盖——
+// 同一 id 取 updatedAt 较新的那条，两边各自新加的都保留；删除是软删（deletedAt + 新的 updatedAt），也跟着合并。
+// 两台设备几乎同时写时，后写的一方可能暂时盖掉先写的那条，但先写的设备本地还留着，下次同步发现云端没有会再补上去。
 
-const dateOrNull = (value: unknown) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value.trim()) ? value.trim().slice(0, 10) : null);
-const textOrNull = (value: unknown) => (typeof value === "string" && value.trim() ? value : null);
+export const LEDGER_ENTRIES_KEY = "ledger_entries_v1";
 
-export function ledgerEntryToRow(entry: LedgerEntry, familyId: string): Record<string, unknown> {
-  const now = new Date().toISOString();
-  return {
-    id: entry.id,
-    family_id: familyId,
-    entry_date: dateOrNull(entry.date),
-    type: entry.type,
-    account: entry.account ?? null,
-    amount_cents: Math.round(entry.amountCents),
-    content: textOrNull(entry.content),
-    category: entry.category ?? null,
-    ref_key: textOrNull(entry.refKey),
-    created_by: entry.createdBy,
-    created_at: textOrNull(entry.createdAt) ?? now,
-    updated_at: textOrNull(entry.updatedAt) ?? now,
-    deleted_at: textOrNull(entry.deletedAt),
-  };
+const LEDGER_TYPES = ["allowance", "expense", "deposit", "withdraw", "interest", "opening", "adjust"];
+const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+/** app_settings 里存的值 → 记账记录（格式不对的条目丢掉，不让一条坏数据拖垮整个记账页） */
+export function normalizeLedgerEntries(value: unknown): LedgerEntry[] {
+  const list = value && typeof value === "object" && Array.isArray((value as { entries?: unknown }).entries) ? (value as { entries: unknown[] }).entries : [];
+  return list.flatMap((raw): LedgerEntry[] => {
+    if (!raw || typeof raw !== "object") return [];
+    const item = raw as Record<string, unknown>;
+    if (!isText(item.id) || !isText(item.date) || !LEDGER_TYPES.includes(item.type as string) || typeof item.amountCents !== "number" || !Number.isFinite(item.amountCents) || !isText(item.updatedAt)) return [];
+    const category = EXPENSE_CATEGORIES.includes(item.category as ExpenseCategory) ? (item.category as ExpenseCategory) : undefined;
+    return [{
+      id: item.id,
+      date: item.date.slice(0, 10),
+      type: item.type as LedgerType,
+      account: item.account === "cash" || item.account === "savings" ? item.account : undefined,
+      amountCents: Math.round(item.amountCents),
+      content: isText(item.content) ? item.content : undefined,
+      category,
+      refKey: isText(item.refKey) ? item.refKey : undefined,
+      createdBy: item.createdBy === "parent" ? "parent" : "child",
+      createdAt: isText(item.createdAt) ? item.createdAt : item.updatedAt,
+      updatedAt: item.updatedAt,
+      deletedAt: isText(item.deletedAt) ? item.deletedAt : undefined,
+    }];
+  });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function rowToLedgerEntry(row: any): LedgerEntry {
-  const category = EXPENSE_CATEGORIES.includes(row.category) ? (row.category as ExpenseCategory) : undefined;
-  return {
-    id: row.id,
-    date: String(row.entry_date ?? "").slice(0, 10),
-    type: row.type as LedgerType,
-    account: (row.account ?? undefined) as LedgerAccount | undefined,
-    amountCents: Number(row.amount_cents ?? 0),
-    content: row.content ?? undefined,
-    category,
-    refKey: row.ref_key ?? undefined,
-    createdBy: (row.created_by === "parent" ? "parent" : "child") as LedgerActor,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    deletedAt: row.deleted_at ?? undefined,
-  };
+/** 逐条合并：同一 id 取 updatedAt 较新的（一样新时取前面那份），各自独有的都保留 */
+export function mergeLedgerEntries(...lists: LedgerEntry[][]): LedgerEntry[] {
+  const byId = new Map<string, LedgerEntry>();
+  for (const list of lists) for (const entry of list) {
+    const existing = byId.get(entry.id);
+    if (!existing || (entry.updatedAt ?? "") > (existing.updatedAt ?? "")) byId.set(entry.id, entry);
+  }
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
+
+/** 写进 app_settings 的值（去掉 undefined 字段，jsonb 里干净） */
+export const ledgerEntriesValue = (entries: LedgerEntry[]) => ({
+  version: 1,
+  entries: entries.map((entry) => Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined))),
+});

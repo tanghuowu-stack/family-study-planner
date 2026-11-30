@@ -31,6 +31,19 @@ export async function putLedgerEntry(entry: LedgerEntry): Promise<boolean> {
   }
 }
 
+/** 记账页“同步”按钮：马上和云端合并一次，返回给提示条的一句话（成功写笔数，失败写原因） */
+export async function syncLedgerNow(): Promise<string> {
+  if (!isCloudMode()) return "没有登录云端，记账只存在这台设备上";
+  try {
+    await syncLedgerEntries();
+    const count = (await db.ledgerEntries.toArray()).filter((entry) => !entry.deletedAt).length;
+    return `记账已同步（${count} 笔）`;
+  } catch (e) {
+    const message = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
+    return `记账同步失败：${message}`;
+  }
+}
+
 // ── 设置（月利率）────────────────────────────────────────────────────────────
 
 export const LEDGER_SETTINGS_KEY = "ledger_settings_v1";

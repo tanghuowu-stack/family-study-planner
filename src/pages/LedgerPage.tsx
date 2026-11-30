@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import {
-  ArrowDownToLine, ArrowUpFromLine, Award, BookOpen, ChevronDown, Ellipsis, Flag, Gift, PencilLine, PiggyBank, Plus, Puzzle, Receipt, Scale, TrendingUp, Utensils,
+  ArrowDownToLine, ArrowUpFromLine, Award, BookOpen, ChevronDown, Ellipsis, Flag, Gift, PencilLine, PiggyBank, Plus, Puzzle, Receipt, RefreshCw, Scale, TrendingUp, Utensils,
 } from "lucide-react";
 import { Sheet } from "../components/Sheet";
 import { TABLET_FIT_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
@@ -10,6 +10,7 @@ import {
 } from "../data/ledgerService";
 import { formatCompactDate, formatLongDate } from "../utils/date";
 import { isParentDevice } from "../utils/device";
+import { syncLedgerNow } from "../data/ledgerRepository";
 import {
   ACCOUNT_LABEL, activeEntries, canModifyEntry, EXPENSE_CATEGORIES, entryEffect, formatRate, formatYuan, LEDGER_TYPE_LABEL, monthLabel, monthOf, monthSummary, parseYuan,
   rateForMonth, reconcileDiff, type ExpenseCategory, type LedgerAccount, type LedgerEntry, type LedgerType, type MonthSummary,
@@ -103,6 +104,7 @@ export function LedgerPage({ refreshKey, onChanged, notify }: { refreshKey: numb
   const parent = isParentDevice();
   const request = useRef(0);
 
+  const [syncing, setSyncing] = useState(false);
   const reload = async () => {
     const id = ++request.current;
     // 先用本机数据马上显示（不等云端往返），下面补结算、核对云端后再更新
@@ -217,11 +219,17 @@ export function LedgerPage({ refreshKey, onChanged, notify }: { refreshKey: numb
     <main className="fit-tablet mx-auto w-full max-w-5xl px-3 pb-content pt-3 sm:px-7 sm:pt-6 lg:px-10">
       <header className="page-header">
         <h1 className="page-title">记账</h1>
-        {parent && <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2">
+          {/* 马上和云端对一次账（2026-11-30：Mac 兑现的记录没传上去，看不出卡在哪）；结果用提示条显示 */}
+          <button type="button" data-testid="ledger-sync" disabled={syncing} aria-label="同步记账" title="同步记账"
+            onClick={async () => { setSyncing(true); try { notify(await syncLedgerNow()); await reload(); } finally { setSyncing(false); } }}
+            className="flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-ink/10 bg-white text-muted hover:text-ink disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} /></button>
+        {parent && <>
           <button type="button" onClick={() => setDialog("redeem")} data-testid="redeem-button" className="flex min-h-11 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-sm font-bold text-white hover:bg-primary/90"><Award className="h-4 w-4" />兑现本周积分</button>
           <button type="button" onClick={() => setDialog("opening")} className="min-h-11 rounded-lg border border-ink/10 bg-white px-3 text-sm font-semibold text-muted hover:text-ink">期初余额</button>
           <button type="button" onClick={() => setDialog("rate")} className="min-h-11 rounded-lg border border-ink/10 bg-white px-3 text-sm font-semibold text-muted hover:text-ink">月利率 {formatRate(rateNow)}</button>
-        </div>}
+        </>}
+        </div>
       </header>
 
       {/* iPad（非电脑、宽 ≥640）：一屏两栏——左栏余额 / 本月 / 记一笔 / 待转账 / 支出构成 / 对账（在栏里滚动），右栏流水（在卡片里滚动） */}

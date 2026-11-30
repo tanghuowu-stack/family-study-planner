@@ -76,5 +76,8 @@ begin
 end
 $$;
 
--- 5. 执行后自查（可选）：应返回 1 行
--- select tablename from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'ledger_entries';
+-- 5. 让接口马上认得新表（2026-11-30：执行后网页仍报 PGRST205 “找不到表”时补上这一行）
+notify pgrst, 'reload schema';
+
+-- 6. 执行后自查：应返回 1 行 ledger_entries（没有这一行就是没建成，看上面的报错）
+select tablename from pg_tables where schemaname = 'public' and tablename = 'ledger_entries';

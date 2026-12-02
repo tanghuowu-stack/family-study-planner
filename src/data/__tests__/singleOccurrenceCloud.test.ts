@@ -1,0 +1,69 @@
+/**
+ * 只改这一次（TASK_11）的云端写入：Supabase 全程 mock，只断言 upsert 的行，不碰真实云端。
+ */
+import "fake-indexeddb/auto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const captured = vi.hoisted(() => ({ upserts: {} as Record<string, Record<string, unknown>[]> }));
+
+vi.mock("../../lib/supabase", () => ({
+  supabaseConfigured: true,
+  supabase: {
+    from: (table: string) => ({
+      upsert: (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+        (captured.upserts[table] ??= []).push(...(Array.isArray(rows) ? rows : [rows]));
+        return Promise.resolve({ error: null });
+      },
+      insert: () => Promise.resolve({ error: null }),
+      delete: () => ({ in: () => Promise.resolve({ error: null }), eq: () => Promise.resolve({ error: null }) }),
+      select: () => ({
+        eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }),
+      }),
+    }),
+  },
+}));
+
+import { db } from "../db";
+import { taskRepository } from "../taskRepository";
+import { cloudRepository } from "../cloudRepository";
+import type { TaskDraft } from "../../types/task";
+
+const WED = "2026-11-25";
+const THU = "2026-11-26";
+const occRows = () => captured.upserts["task_occurrence_statuses"] ?? [];
+
+beforeEach(async () => {
+  captured.upserts = {};
+  await Promise.all([db.tasks.clear(), db.taskOccurrenceStatuses.clear(), db.activityLogs.clear()]);
+  cloudRepository.setFamilyId("fam-test");
+});
+
+async function createClass() {
+  return taskRepository.create({ title: "英语课", mainCategory: "extraHomework", subCategory: "english", extraContentType: "class", timeType: "recurring", schedulePattern: "weeklyRecurring", recurrence: { frequency: "weekly", weekdays: [3], startDate: "2026-11-01" }, startTime: "16:00", endTime: "17:30", status: "todo", rolloverMode: "skipIfMissed", allowRollover: false, childVisible: true } as TaskDraft);
+}
+
+describe("cloudRepository 只改这一次 / 恢复原时间", () => {
+  it("只改这一次：整行上传，带改到的日期和时间", async () => {
+    const { task } = await createClass();
+    const { synced } = await cloudRepository.rescheduleOccurrence(task.id, WED, { date: THU, startTime: "14:00", endTime: "15:30" });
+    expect(synced).toBe(true);
+    expect(occRows().at(-1)).toMatchObject({ id: `${task.id}:${WED}`, family_id: "fam-test", status: "postponed", override_date: THU, override_start_time: "14:00", override_end_time: "15:30" });
+  });
+
+  it("恢复原时间：改期那几列写 null，云端跟着清掉", async () => {
+    const { task } = await createClass();
+    await cloudRepository.rescheduleOccurrence(task.id, WED, { date: THU, startTime: "14:00", endTime: "15:30" });
+    await cloudRepository.restoreOccurrence(task.id, WED);
+    expect(occRows().at(-1)).toMatchObject({ status: "todo", override_date: null, override_start_time: null, override_end_time: null, override_note: null });
+  });
+
+  it("没改过的那一次勾完成：不带改期那几列（不会把另一台设备刚挪的时间清掉）", async () => {
+    const { task } = await createClass();
+    const [shown] = (await taskRepository.getTasksForDate(WED)).filter((t) => t.id === task.id);
+    await cloudRepository.setDisplayStatus(shown, "done", WED);
+    const last = occRows().at(-1)!;
+    expect(last.status).toBe("done");
+    expect(Object.keys(last)).not.toContain("override_start_time");
+    expect(Object.keys(last)).not.toContain("override_date");
+  });
+});

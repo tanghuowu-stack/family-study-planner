@@ -9,6 +9,7 @@ import type { Task, TaskOccurrenceStatus, PlanPeriod, Course, ActivityLog } from
 import { isOccurrenceSchedule } from "../utils/taskMeta";
 import { supabase } from "./supabase";
 import { syncLedgerEntries } from "../data/cloudRepository";
+import { occurrenceToRow } from "./occurrenceRows";
 
 export interface UploadResult {
   tasks: number;
@@ -233,19 +234,7 @@ export async function uploadLocalDataToCloud(familyId: string): Promise<UploadRe
       result.skippedOccurrenceStatuses++;
       return;
     }
-    occurrenceRows.push(stripUndefined({
-      id: s.id,
-      family_id: familyId,
-      task_id: s.taskId,
-      occurrence_date: occDate,
-      status: s.status,
-      override_date: toDateOrNull(s.overrideDate),
-      override_title: s.overrideTitle ?? null,
-      override_note: s.overrideNote ?? null,
-      completed_at: toTimestampOrNull(s.completedAt),
-      created_at: toTimestampOrNull(s.createdAt) ?? new Date().toISOString(),
-      updated_at: toTimestampOrNull(s.updatedAt) ?? new Date().toISOString(),
-    }));
+    occurrenceRows.push(occurrenceToRow({ ...s, occurrenceDate: occDate }, familyId, "full"));
   });
   result.occurrenceStatuses = await upsertChunked(
     "task_occurrence_statuses",

@@ -8,6 +8,7 @@
 import { supabase } from "../lib/supabase";
 import { db } from "./db";
 import { rowToChecklistItem, rowToTask } from "../lib/cloudRead";
+import { occurrenceToRow, rowToOccurrence, type OccurrenceWriteMode } from "../lib/occurrenceRows";
 import { uploadLocalDataToCloud } from "../lib/cloudUpload";
 import { LEDGER_ENTRIES_KEY, ledgerEntriesValue, mergeLedgerEntries, normalizeLedgerEntries } from "../lib/ledgerRows";
 import type {
@@ -102,6 +103,20 @@ function enqueueCompletionSync<T>(taskId: string, guardKeys: string[], job: () =
   });
   syncChains.set(taskId, run);
   return run;
+}
+
+/** 单日记录整行上传（改期类写入），排进该任务的勾选队列 */
+async function pushOccurrenceFull(taskId: string, occurrenceDate: string): Promise<boolean> {
+  if (!_familyId) return true;
+  const familyId = _familyId;
+  return enqueueCompletionSync(taskId, completionGuardKeys(taskId, occurrenceDate), async () => {
+    const occ = await db.taskOccurrenceStatuses.get(`${taskId}:${occurrenceDate}`);
+    if (!occ) return true;
+    return withRetry(() => upsertOccurrence(occ, familyId, "full")).then(() => true, (e) => {
+      notifySyncError("单日记录云端同步失败", e);
+      return false;
+    });
+  });
 }
 
 /** 勾选类写入的云端阶段：任务本体（含小项）→ 单日状态 → 联动的父任务。返回是否全部同步成功 */
@@ -298,28 +313,16 @@ async function upsertTask(task: Task, familyId: string): Promise<void> {
   }
 }
 
-/** upsert occurrence status to Supabase */
+/** upsert occurrence status to Supabase（行格式见 lib/occurrenceRows；mode 说明见那里） */
 async function upsertOccurrence(
   occ: TaskOccurrenceStatus,
-  familyId: string
+  familyId: string,
+  mode: OccurrenceWriteMode = "completion"
 ): Promise<void> {
   if (!supabase) return;
-  const row = stripUndefined({
-    id: occ.id,
-    family_id: familyId,
-    task_id: occ.taskId,
-    occurrence_date: occ.occurrenceDate,
-    status: occ.status,
-    override_date: toDateOrNull(occ.overrideDate),
-    override_title: occ.overrideTitle ?? null,
-    override_note: occ.overrideNote ?? null,
-    completed_at: toTimestampOrNull(occ.completedAt),
-    created_at: toTimestampOrNull(occ.createdAt) ?? new Date().toISOString(),
-    updated_at: toTimestampOrNull(occ.updatedAt) ?? new Date().toISOString(),
-  });
   const { error } = await supabase
     .from("task_occurrence_statuses")
-    .upsert(row, { onConflict: "id" });
+    .upsert(occurrenceToRow(occ, familyId, mode), { onConflict: "id" });
   if (error) throw new Error(`云端保存单次状态失败: ${error.message}`);
 }
 
@@ -476,18 +479,7 @@ async function fetchOccurrences(familyId: string): Promise<TaskOccurrenceStatus[
     console.warn("[cloudRepository] 读取云端单次状态失败，降级到本地", error.message);
     return db.taskOccurrenceStatuses.toArray();
   }
-  const statuses: TaskOccurrenceStatus[] = (data || []).map((row) => ({
-    id: row.id,
-    taskId: row.task_id,
-    occurrenceDate: row.occurrence_date,
-    status: row.status,
-    overrideDate: row.override_date ?? undefined,
-    overrideTitle: row.override_title ?? undefined,
-    overrideNote: row.override_note ?? undefined,
-    completedAt: row.completed_at ?? undefined,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
+  const statuses: TaskOccurrenceStatus[] = (data || []).map(rowToOccurrence);
   // LWW：本地更新的单日状态不被云端旧值覆盖
   await lwwMerge(db.taskOccurrenceStatuses, statuses, beingWritten).catch(() => {});
   return statuses;
@@ -894,6 +886,25 @@ export const cloudRepository = {
       }
     }
     return { synced };
+  },
+
+  /**
+   * 只改这一次 / 恢复原时间 / 撤回单日记录（TASK_11）：先写本地，再整行上传（清掉的改期字段写 null）。
+   * 和勾选排同一条队（同一任务串行），上传期间的拉取不覆盖这一行。
+   */
+  async rescheduleOccurrence(taskId: string, occurrenceDate: string, change: { date: string; startTime?: string; endTime?: string; note?: string }): Promise<SyncResult> {
+    await taskRepository.rescheduleOccurrence(taskId, occurrenceDate, change);
+    return { synced: await pushOccurrenceFull(taskId, occurrenceDate) };
+  },
+
+  async restoreOccurrence(taskId: string, occurrenceDate: string): Promise<SyncResult> {
+    await taskRepository.restoreOccurrence(taskId, occurrenceDate);
+    return { synced: await pushOccurrenceFull(taskId, occurrenceDate) };
+  },
+
+  async restoreOccurrenceSnapshot(taskId: string, occurrenceDate: string, before?: TaskOccurrenceStatus): Promise<SyncResult> {
+    await taskRepository.restoreOccurrenceSnapshot(taskId, occurrenceDate, before);
+    return { synced: await pushOccurrenceFull(taskId, occurrenceDate) };
   },
 
   // ── Plan periods ──────────────────────────────────────────────────────────

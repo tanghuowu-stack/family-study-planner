@@ -6,6 +6,7 @@ import type { ChecklistItem, TaskDisplay, TaskStatus } from "../types/task";
 import { WEEKLY_LOG_DAY_MAX, type WeeklyTimesProgress } from "../utils/weeklyTimes";
 import { STATUS_META, canEndRecurring, canExtendRecurring, isOccurrenceSchedule, taskShortName } from "../utils/taskMeta";
 import { formatCompactDate, todayKey } from "../utils/date";
+import { originalLabel } from "../utils/occurrenceMove";
 
 interface Props {
   task: TaskDisplay;
@@ -41,7 +42,10 @@ interface Props {
   onEnd?: (task: TaskDisplay) => void;
   onExtend?: (task: TaskDisplay) => void;
   onOccurrenceCancel?: (task: TaskDisplay) => void;
+  /** 只改这一次（TASK_11）：不传就没有这一项（iPad / 手机上不传，只在 Mac 上改） */
   onOccurrencePostpone?: (task: TaskDisplay) => void;
+  /** 恢复原时间（TASK_11）：改过的那一次才显示 */
+  onOccurrenceRestore?: (task: TaskDisplay) => void;
   onChecklistToggle?: (task: TaskDisplay, itemId: string) => void | Promise<void>;
   onRetrySync?: () => void;
   onRetryItemSync?: (itemId: string) => void;
@@ -123,7 +127,7 @@ function ChecklistRing({ completed, total, done, label }: { completed: number; t
   );
 }
 
-export function TaskItem({ task, compact = false, viewDate, readOnly = false, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrencePostpone, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
+export function TaskItem({ task, compact = false, viewDate, readOnly = false, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrencePostpone, onOccurrenceRestore, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
   const [menu, setMenu] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -261,6 +265,8 @@ export function TaskItem({ task, compact = false, viewDate, readOnly = false, we
             {/* 2026-11-21 用户要求去掉标题后的"写当天记录"小本子图标；以前写过的记录仍显示在标题下，可点开修改 */}
             {/* 上课时间放在名称后面（2026-11-18 用户要求），名称在前一眼先看到是什么课；窄屏放不下时整块换行 */}
             {formatTime(task) && <span className="ml-1.5 inline-block whitespace-nowrap rounded bg-ink/[0.05] px-1.5 align-top text-[13px] font-medium leading-6 tabular-nums text-muted">{formatTime(task).trim()}</span>}
+            {/* 只改这一次（TASK_11）：改后的那一次旁边小字写原来的时间，“原 16:00” / “原周三 16:00” */}
+            {task.rescheduled && task.occurrenceDate && task.overrideDate && <span className="ml-1.5 inline-block whitespace-nowrap align-top text-[13px] font-normal leading-6 tabular-nums text-stone-400">{originalLabel(task.occurrenceDate, task.overrideDate, task.originalStartTime)}</span>}
           </div>
           {hasChecklist && <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] leading-6 text-muted">{!ringMode && <span className="relative h-1 w-10 overflow-hidden rounded-full bg-stone-200"><span className="absolute inset-y-0 left-0 rounded-full bg-primary transition-all" style={{ width: `${(completedItems / displayItems.length) * 100}%` }} /></span>}<span className="tabular-nums">{completedItems}/{displayItems.length}</span></span>}
           {dueLabel && !task.rolledFromDate && <span className={`mt-0.5 inline-flex h-5 shrink-0 items-center rounded px-1.5 text-[13px] font-semibold leading-none ${done ? "bg-stone-100 text-stone-400" : DUE_TONE[dueLabel.tone]}`}>{dueLabel.text}</span>}
@@ -349,10 +355,9 @@ export function TaskItem({ task, compact = false, viewDate, readOnly = false, we
         })()}
 
         {/* 顺延/延期标注 */}
-        {(task.rolledFromDate || task.occurrenceStatus === "postponed") && (
+        {(task.rolledFromDate || task.overrideNote) && (
           <div className="mt-0.5 flex flex-wrap gap-2 text-[13px]">
             {task.rolledFromDate && <span className="text-amber-700">{task.timeType === "dateRange" ? "截止" : "原定"} {formatCompactDate(task.rolledFromDate)}</span>}
-            {task.occurrenceStatus === "postponed" && task.overrideDate && <span className="text-violet-700">这一次改到 {formatCompactDate(task.overrideDate)}</span>}
             {task.overrideNote && <span className="text-stone-400">{task.overrideNote}</span>}
           </div>
         )}
@@ -373,7 +378,8 @@ export function TaskItem({ task, compact = false, viewDate, readOnly = false, we
             <button onClick={() => { onCopy?.(task); setMenu(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 hover:bg-stone-50"><Copy className="h-4 w-4" />复制到日期</button>
             {task.occurrenceDate && (
               <>
-                <button onClick={() => { onOccurrencePostpone?.(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-violet-50">这一次改到别的日子</button>
+                {onOccurrencePostpone && <button onClick={() => { onOccurrencePostpone(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-violet-50">只改这一次</button>}
+                {onOccurrenceRestore && task.rescheduled && <button onClick={() => { onOccurrenceRestore(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-primary hover:bg-mint">恢复原时间</button>}
                 <button onClick={() => { onOccurrenceCancel?.(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-amber-50">这一次跳过</button>
               </>
             )}

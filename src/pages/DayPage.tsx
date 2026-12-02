@@ -7,12 +7,13 @@ import { TaskItem } from "../components/TaskItem";
 import { getCalendarAnnotation } from "../data/calendarAnnotations";
 import { getRepository } from "../data/repositoryProvider";
 import { taskRepository } from "../data/taskRepository";
-import type { TaskDisplay, TaskStatus } from "../types/task";
+import type { MovedAwayOccurrence, TaskDisplay, TaskStatus } from "../types/task";
+import { movedAwayLabel } from "../utils/occurrenceMove";
 import { formatCompactDate, formatFullDate, fromDateKey, relativeDayLabel, toDateKey, todayKey } from "../utils/date";
 import { dayTaskKey, findJustCompleted, groupDayTasks, isUncountedTask, isWeekPlanTask, normalizeSubjectOrder, weekPlanDueLabel, weekPlanDueTone, type DayTaskPlacement, type TaskSubjectGroup } from "../utils/taskGrouping";
 import { useGroupOrder } from "../hooks/useGroupOrder";
 import { useSortableList } from "../hooks/useSortableList";
-import { itemSyncKey, taskSyncKey } from "../utils/taskMeta";
+import { itemSyncKey, taskShortName, taskSyncKey } from "../utils/taskMeta";
 import { byPracticeOrder, sumWeeklyTimes, weeklyTimesProgress } from "../utils/weeklyTimes";
 import { ParentBonusRow, PointsHeader, practiceScoreLabels, WeekSummaryBanner } from "../components/PointsPanel";
 import { loadPointsContext, settlePendingWeeks, type Celebration, type PointsContext } from "../data/pointsService";
@@ -51,7 +52,7 @@ interface Props {
   date: string; refreshKey: number; onDateChange: (date: string) => void;
   onStatusChange: (task: TaskDisplay, status: TaskStatus, asOfDate?: string) => void | Promise<void>; onEdit: (task: TaskDisplay) => void;
   onDelete: (task: TaskDisplay) => void; onEnd: (task: TaskDisplay) => void; onExtend: (task: TaskDisplay) => void; onOccurrenceCancel: (task: TaskDisplay) => void;
-  onOccurrencePostpone: (task: TaskDisplay) => void; onChecklistToggle: (task: TaskDisplay, itemId: string, asOfDate?: string) => void | Promise<void>;
+  onOccurrencePostpone?: (task: TaskDisplay) => void; onOccurrenceRestore?: (task: TaskDisplay) => void; onChecklistToggle: (task: TaskDisplay, itemId: string, asOfDate?: string) => void | Promise<void>;
   onDayNoteSave: (task: TaskDisplay, text: string, date: string) => void | Promise<void>;
   onWeeklyLog: (task: TaskDisplay, delta: number, date: string) => void | Promise<void>;
   onCopy: (task: TaskDisplay) => void; onOpenMonth: () => void;
@@ -70,6 +71,8 @@ export function DayPage(props: Props) {
   const [overdue, setOverdue] = useState<TaskDisplay[]>([]);
   const [weekPlanDone, setWeekPlanDone] = useState<TaskDisplay[]>([]);
   const [weeklyTimes, setWeeklyTimes] = useState<TaskDisplay[]>([]);
+  // 只改这一次（TASK_11）：原定这一天、挪去别的日子的那几次，只留一行浅灰字
+  const [movedAway, setMovedAway] = useState<MovedAwayOccurrence[]>([]);
   // 每周几次刚做够的那一下，先在原位停留片刻再收进"已完成"（同 held）
   const [weeklyHeld, setWeeklyHeld] = useState<Set<string>>(new Set());
   const weeklyReachedRef = useRef<{ date: string; reached: Set<string> } | null>(null);
@@ -102,7 +105,8 @@ export function DayPage(props: Props) {
   const reload = () => {
     const date = props.date;
     // 未来的日子不显示逾期区：今天还没做完的事挂在明天页面上叫"逾期"，排明天作业时容易误会
-    return Promise.all([taskRepository.getTasksForDate(date), date > todayKey() ? Promise.resolve([] as TaskDisplay[]) : taskRepository.getOverdueTasks(date), taskRepository.getWeekPlanDone(date), taskRepository.getWeeklyTimes(date)]).then(([items, late, weekDone, times]) => {
+    return Promise.all([taskRepository.getTasksForDate(date), date > todayKey() ? Promise.resolve([] as TaskDisplay[]) : taskRepository.getOverdueTasks(date), taskRepository.getWeekPlanDone(date), taskRepository.getWeeklyTimes(date), taskRepository.getMovedAwayForDate(date)]).then(([items, late, weekDone, times, moved]) => {
+      setMovedAway(moved);
       const reachedNow = new Set(times.filter((task) => weeklyTimesProgress(task, date).reached).map((task) => task.id));
       const before = weeklyReachedRef.current?.date === date ? weeklyReachedRef.current.reached : null;
       weeklyReachedRef.current = { date, reached: reachedNow };
@@ -193,7 +197,7 @@ export function DayPage(props: Props) {
     () => move(-1),  // right swipe → prev day
   );
   // 勾选动作带上本页的查看日：过去日补勾记为那天完成（数据层保证不晚于今天）
-  const rowProps = { compact: true, viewDate: props.date, readOnly: pastLocked, onStatusChange: (task: TaskDisplay, status: TaskStatus) => props.onStatusChange(task, status, props.date), onEdit: props.onEdit, onDelete: props.onDelete, onEnd: props.onEnd, onExtend: props.onExtend, onOccurrenceCancel: props.onOccurrenceCancel, onOccurrencePostpone: props.onOccurrencePostpone, onChecklistToggle: (task: TaskDisplay, itemId: string) => props.onChecklistToggle(task, itemId, props.date), onDayNoteSave: (task: TaskDisplay, text: string) => props.onDayNoteSave(task, text, props.date), onCopy: props.onCopy };
+  const rowProps = { compact: true, viewDate: props.date, readOnly: pastLocked, onStatusChange: (task: TaskDisplay, status: TaskStatus) => props.onStatusChange(task, status, props.date), onEdit: props.onEdit, onDelete: props.onDelete, onEnd: props.onEnd, onExtend: props.onExtend, onOccurrenceCancel: props.onOccurrenceCancel, onOccurrencePostpone: props.onOccurrencePostpone, onOccurrenceRestore: props.onOccurrenceRestore, onChecklistToggle: (task: TaskDisplay, itemId: string) => props.onChecklistToggle(task, itemId, props.date), onDayNoteSave: (task: TaskDisplay, text: string) => props.onDayNoteSave(task, text, props.date), onCopy: props.onCopy };
   const annotation = getCalendarAnnotation(props.date);
   const annotationLabels = [...annotation.solarTerms, ...annotation.festivals];
   const [dateLabel, weekdayLabel] = formatFullDate(props.date).split(" ");
@@ -246,6 +250,7 @@ export function DayPage(props: Props) {
           {/* 2026-11-25 用户："今日任务"改名"家庭作业"（看别的日子也叫"家庭作业"） */}
           <CardHeader title="学校家庭作业" completed={progress.completed} total={progress.total} badge={progress.total > 0 ? (remaining === 0 ? "全部完成" : `还剩 ${remaining} 项`) : undefined} badgeDone={remaining === 0} />
           {pending.length > 0 && <GroupedTaskGrid tasks={pending} renderTask={renderTask} order={order} onReorder={updateOrder} onTaskReorder={reorderTasks} />}
+          {movedAway.length > 0 && <div data-testid="moved-away" className="border-t border-ink/[0.07] px-3 py-2 sm:px-4">{movedAway.map((item) => <p key={`${item.task.id}:${item.occurrenceDate}`} className="text-[13px] leading-6 text-stone-400">{taskShortName(item.task)} · {movedAwayLabel(item.toDate, item.toStartTime)}</p>)}</div>}
           {moreLine && leftPending > 0
             ? <div className={pending.length > 0 ? "border-t border-ink/[0.07]" : ""}>{moreLine}</div>
             : pending.length === 0 && weekPending.length > 0 && done.length > 0 && <p className="px-4 py-3 text-[15px] font-semibold text-primary">{isToday ? "今天" : "这一天"}的作业都做完了</p>}

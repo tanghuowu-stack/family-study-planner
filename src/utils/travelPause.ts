@@ -1,6 +1,7 @@
 import type { Task, TaskOccurrenceStatus } from "../types/task";
 import { scheduleOccursOn } from "./recurrence";
 import { isCourseTask, isOccurrenceSchedule } from "./taskMeta";
+import { actualDateOf, isRescheduled } from "./occurrenceMove";
 
 type PauseTask = Pick<Task, "timeType" | "schedulePattern" | "mainCategory" | "subCategory" | "extraContentType" | "pauseDuringTravel">;
 
@@ -16,9 +17,10 @@ export function createTravelPauseCheck(tasks: Task[], occurrences: TaskOccurrenc
   const byKey = new Map(occurrences.map((row) => [`${row.taskId}:${row.occurrenceDate}`, row]));
   const overrides = new Map<string, Set<string>>();
   for (const row of occurrences) {
-    if (!row.overrideDate || row.status === "cancelled") continue;
+    // 挪过的那一次（TASK_11，判断规则同 isRescheduled）按实际日期算
+    if (!isRescheduled(row)) continue;
     const dates = overrides.get(row.taskId) ?? new Set<string>();
-    dates.add(row.overrideDate);
+    dates.add(actualDateOf(row));
     overrides.set(row.taskId, dates);
   }
   const cache = new Map<string, boolean>();
@@ -29,7 +31,7 @@ export function createTravelPauseCheck(tasks: Task[], occurrences: TaskOccurrenc
       if (overrides.get(trip.id)?.has(date)) return true;
       if (!scheduleOccursOn(trip, date)) return false;
       const row = byKey.get(`${trip.id}:${date}`);
-      return row?.status !== "cancelled" && row?.status !== "postponed" && !row?.overrideDate;
+      return row?.status !== "cancelled" && !isRescheduled(row);
     }));
     return cache.get(date)!;
   };

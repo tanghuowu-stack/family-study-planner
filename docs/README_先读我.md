@@ -19,6 +19,7 @@ TASK_07_voice_input.md ← 语音输入+AI解析（未做，只是计划）
 TASK_08_stats.md       ← 打卡统计（已停用，换成统计 › 练习；留作历史）
 TASK_09_points.md      ← 每周练习积分与零花钱
 TASK_10_ledger.md      ← 记账（零钱 / 存款 / 利息 / 对账）
+TASK_11_single_occurrence.md ← 重复任务“只改这一次”（改某一次的日期、时间）
 style.md               ← 界面样式规则（只写现状，各页面版式都以它为准）
 ARCHITECTURE_RULES.md  ← 数据与同步的硬规则
 change-log.md          ← 最近的改动历史（每次改了什么、为什么），本文件只留摘要
@@ -96,7 +97,7 @@ change-log-archive.md  ← 2026-10 及更早的改动历史（归档）
 
 ## 当前进展（2026-11-25 更新）
 
-TASK_01~05、08~10 都做过并多轮迭代；TASK_06（多孩子）、TASK_07（语音输入）没做，只是早期计划；TASK_08 的打卡 2026-11-25 已停用（换成统计 › 练习）。下面“推荐执行顺序”是最初的规划，留作写新任务卡的参考，开工前先看 `PROJECT_GUIDE.md`、`style.md` 和 `change-log.md` 了解现状。
+TASK_01~05、08~11 都做过并多轮迭代；TASK_06（多孩子）、TASK_07（语音输入）没做，只是早期计划；TASK_08 的打卡 2026-11-25 已停用（换成统计 › 练习）。下面“推荐执行顺序”是最初的规划，留作写新任务卡的参考，开工前先看 `PROJECT_GUIDE.md`、`style.md` 和 `change-log.md` 了解现状。
 
 - 部署方式：**每次 `git push` 到 `main` 都会被 Vercel 自动构建上线**，生产地址 https://family-study-planner.vercel.app/ ，没有额外的手动部署步骤。
 - 每次改动都要写进文档：界面写 `style.md`（只写现状），规则写对应 TASK 卡或 `PROJECT_GUIDE.md`，经过写 `change-log.md`。

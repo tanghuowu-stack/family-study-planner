@@ -7,7 +7,7 @@
 
 ## 0. 这个文件怎么用（给 Claude Code）
 
-- **本套文档（PROJECT_GUIDE + TASK_01~10 + style.md + ARCHITECTURE_RULES.md）是当前唯一权威**。`change-log.md` 只记最近的改动历史（更早的在 `change-log-archive.md`），**如有冲突一律以本套文档为准**，不要从旧文件里取规则。（2026-11-25 已删掉过时的 current-state.md、codex-runbook.md、cloud-migration-plan.md、supabase-sync-implementation-plan.md，需要时看 git 历史。）`supabase-schema.sql` 是真实建表脚本，可作为表结构的事实依据参考。
+- **本套文档（PROJECT_GUIDE + TASK_01~11 + style.md + ARCHITECTURE_RULES.md）是当前唯一权威**。`change-log.md` 只记最近的改动历史（更早的在 `change-log-archive.md`），**如有冲突一律以本套文档为准**，不要从旧文件里取规则。（2026-11-25 已删掉过时的 current-state.md、codex-runbook.md、cloud-migration-plan.md、supabase-sync-implementation-plan.md，需要时看 git 历史。）`supabase-schema.sql` 是真实建表脚本，可作为表结构的事实依据参考。
 - **每次开工**：先读本文件，再读本次任务对应的单张任务卡（如 `TASK_01_realtime.md`）。**不要读无关的任务卡**，节省上下文。
 - **改动前**：先 `git status` 确认工作区干净，先读相关源文件再动手，不要凭文档猜测当前代码。
 - **改动后**：自检三条铁律（见第 5 节）是否违反；提交前 `git status --short` 确认 `.env.local` 没进暂存区。
@@ -56,6 +56,8 @@ data/pointsService.ts   积分读取（含待兑现、兑现记录）、每周�
 utils/ledger.ts         记账规则纯函数（余额、校验与权限、利息按最低日终余额、待转账（只有利息）、本月小结、对账）；兑现积分在 data/ledgerService.ts redeemPoints
 data/ledgerRepository.ts 记账记录存取（Dexie ledgerEntries + app_settings `ledger_entries_v1` 逐条合并）、月利率设置（app_settings `ledger_settings_v1`）
 data/ledgerService.ts   记账操作（记一笔、软删、确认转账、期初余额、对账调整、改利率）
+utils/occurrenceMove.ts 重复任务“只改这一次”的判断规则与文案（挪过没有、实际日期、属不属于系列、原时间小字、学校作息冲突时段）；规则见 TASK_11
+lib/occurrenceRows.ts   单日记录云端行格式（读写各一份，日常同步、维护面板上传 / 下载共用）
 data/schoolSchedule.ts  学校作息时间（课表页右边“作息时间”；按学校作息表写死，改作息改这个文件）
 lib/ledgerRows.ts       记账同步格式与逐条合并（日常同步、维护面板上传 / 下载共用）
 pages/LedgerPage.tsx    记账页
@@ -126,7 +128,7 @@ App.tsx                 正式任务动作汇聚点（增删改查、勾选、�
 | `profiles` | Auth 用户 ↔ family 绑定 | id(=auth.uid), family_id, display_name, role |
 | `tasks` | 核心任务表 | 见下方说明 |
 | `task_checklist_items` | 任务清单小项 | id, family_id, task_id, title, done, sort_order |
-| `task_occurrence_statuses` | 重复/长期任务的单日状态 | id, family_id, task_id, occurrence_date, status, override_date, override_note |
+| `task_occurrence_statuses` | 重复/长期任务的单日状态 | id, family_id, task_id, occurrence_date, status, override_date, override_start_time, override_end_time（2026-12-02 加）, override_note |
 | `plan_periods` | 假期/阶段配置 | id, family_id, name, type, start_date, end_date |
 | `activity_logs` | 操作日志（追加型，只 select+insert）| —— |
 | `app_settings` | 家庭共享设置（jsonb）| 分组顺序、统计设置、课表、自定义分类、侧栏备忘录等 |
@@ -156,6 +158,7 @@ App.tsx                 正式任务动作汇聚点（增删改查、勾选、�
 - **课外**：语文、数学、英语、其他；内容类型有上课、作业、练习、听写、背诵、阅读、其他。阅读只在"课外→其他"下，标题可空，空标题显示"课外·其他｜阅读"。
 - **兴趣班**：钢琴课、游泳课、轮滑课、钢琴练习，以及用户通过加号创建的自定义分类。新建入口不再提供“其他兴趣班”；历史值仍可读取。钢琴课 / 游泳课 / 轮滑课固定算上课；自定义分类看“算作上课”标记（`extraContentType = "class"`，绑定课程时取课程的 isClass）。空标题显示分类名称。
 - **每周练习积分**（2026-11-24）：只有每周几次计分；每项的分值 / 多做是否计分存任务 metadata（`practicePoints` / `practiceExtraScores`）；账本存 `app_settings` 的 `points_ledger_v1`，新建 / 编辑练习时按显示名套分值预设（`PRACTICE_PRESETS`）；给已有任务套一次预设的一次性代码已跑过并删除（`practice_points_preset_v2` 记录留在 app_settings，不再读写）。不改数据库结构。**规则唯一依据：`docs/TASK_09_points.md`**；家长操作只在 Mac（非触摸设备）上。2026-11-24 起积分奖励改为零花钱（小红花、愿望已取消）；2026-11-26 起不再每周自动结算，家长在 Mac 记账页手动兑现。
+- **重复任务只改这一次**（2026-12-02，TASK_11）：某一次改到哪天几点存在这一次的单日记录上（`override_date` + 新加的 `override_start_time` / `override_end_time`），不另建任务；“挪过没有”看这几个字段、和完成状态分开（`utils/occurrenceMove.ts isRescheduled`）。以前的“这一次改到别的日子”并入。只在 Mac 上改。**规则唯一依据：`docs/TASK_11_single_occurrence.md`**。
 - **记账**（2026-11-24，TASK_10）：零钱 / 存款余额由记账记录算出（2026-11-30 起存 app_settings `ledger_entries_v1`，逐条合并 + 软删；`ledger_entries` 表现网建不出来，不再使用）；练习奖励、利息先是“待转账”，家长在 Mac 上点“已转账”才入账。**规则唯一依据：`docs/TASK_10_ledger.md`**。
 - **课表、自定义分类与备忘录**：分别存储在现有 `app_settings` 的 `school_timetable_v1` / `custom_task_categories_v1` / `sidebar_memo` 键中，沿用家庭云同步和本地缓存，不需要新增表。课表只突出明天的工作日列。
 - **预览隔离**：`npm run preview:file` 使用 `local-preview` 模式，示例数据和禁用云连接仅作用于预览构建；`npm run build` 为真实项目构建，不包含示例任务。
@@ -199,6 +202,7 @@ App.tsx                 正式任务动作汇聚点（增删改查、勾选、�
 - `TASK_08_stats.md` — 习惯打卡月历（**已停用**：2026-11-25 换成统计 › 练习，卡里留作历史）
 - `TASK_09_points.md` — 每周练习积分与零花钱（已上线，规则唯一依据）
 - `TASK_10_ledger.md` — 记账（已上线，规则唯一依据）
+- `TASK_11_single_occurrence.md` — 重复任务“只改这一次”（已上线，规则唯一依据）
 
 **每张任务卡里都会标注：建议用哪个模型（省 Token）、是否依赖前置任务、验收标准。**
 

@@ -13,7 +13,8 @@ import { describe, expect, it } from "vitest";
 import { checklistItemRows, taskToRow } from "../../data/cloudRepository";
 import { rowToChecklistItem, rowToTask } from "../cloudRead";
 import { buildMetadata as buildUploadMetadata } from "../cloudUpload";
-import type { ChecklistItem, Task } from "../../types/task";
+import { occurrenceToRow, rowToOccurrence } from "../occurrenceRows";
+import type { ChecklistItem, Task, TaskOccurrenceStatus } from "../../types/task";
 
 const FAMILY_ID = "fam-parity-test";
 
@@ -165,5 +166,30 @@ describe("checklistItemRows / rowToChecklistItem 字段逐一对照", () => {
     const [r] = checklistItemRows({ ...task, checklistItems: [{ ...item, done: false, completedDate: undefined }] }, FAMILY_ID);
     expect(r.completed_date).toBeNull();
     expect(rowToChecklistItem(r).completedDate).toBeUndefined();
+  });
+});
+
+// 单日记录（task_occurrence_statuses，2026-12-02 TASK_11 起纳入）：写（日常 / 维护面板上传）和读（日常拉取 / 维护面板下载）
+// 都只有 lib/occurrenceRows 一份，这里逐字段对照列名，防止加字段时漏一边
+describe("occurrenceToRow / rowToOccurrence 字段逐一对照", () => {
+  const occ: TaskOccurrenceStatus = {
+    id: "task-1:2026-11-25", taskId: "task-1", occurrenceDate: "2026-11-25", status: "postponed",
+    overrideDate: "2026-11-26", overrideTitle: "标题", overrideNote: "老师调课", overrideStartTime: "14:00", overrideEndTime: "15:30",
+    completedAt: "2026-11-26T06:00:00.000Z", createdAt: "2026-11-20T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
+  };
+  const COLUMN_PAIRS: [keyof TaskOccurrenceStatus, string][] = [
+    ["id", "id"], ["taskId", "task_id"], ["occurrenceDate", "occurrence_date"], ["status", "status"],
+    ["overrideDate", "override_date"], ["overrideTitle", "override_title"], ["overrideNote", "override_note"],
+    ["overrideStartTime", "override_start_time"], ["overrideEndTime", "override_end_time"],
+    ["completedAt", "completed_at"], ["createdAt", "created_at"], ["updatedAt", "updated_at"],
+  ];
+  const row = occurrenceToRow(occ, FAMILY_ID);
+  it.each(COLUMN_PAIRS)("%s ↔ %s", (field, column) => {
+    expect(row[column], `写侧 ${column}`).toEqual(occ[field]);
+    expect(rowToOccurrence(row)[field], `读侧 ${field}`).toEqual(occ[field]);
+  });
+  it("family_id 注入；本地每个字段都有对应列", () => {
+    expect(row.family_id).toBe(FAMILY_ID);
+    expect(Object.keys(occ).sort()).toEqual(COLUMN_PAIRS.map(([field]) => field).sort());
   });
 });

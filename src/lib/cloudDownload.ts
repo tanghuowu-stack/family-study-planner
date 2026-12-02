@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { db } from "../data/db";
 import type { Task, TaskOccurrenceStatus, PlanPeriod } from "../types/task";
 import { rowToChecklistItem, rowToTask } from "./cloudRead";
+import { rowToOccurrence } from "./occurrenceRows";
 import { LEDGER_ENTRIES_KEY, normalizeLedgerEntries } from "./ledgerRows";
 
 export interface DownloadResult {
@@ -56,18 +57,7 @@ export async function downloadCloudDataToLocal(familyId: string): Promise<Downlo
   // 对于空 checklistItems，可以保留空数组，前端会适配
 
   // 3. 映射 occurrenceStatuses
-  const occurrenceStatuses: TaskOccurrenceStatus[] = (occurrencesData || []).map(row => ({
-    id: row.id,
-    taskId: row.task_id,
-    occurrenceDate: row.occurrence_date,
-    status: row.status,
-    overrideDate: row.override_date ?? undefined,
-    overrideTitle: row.override_title ?? undefined,
-    overrideNote: row.override_note ?? undefined,
-    completedAt: row.completed_at ?? undefined,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
+  const occurrenceStatuses: TaskOccurrenceStatus[] = (occurrencesData || []).map(rowToOccurrence);
 
   // 4. 映射 planPeriods
   const planPeriods: PlanPeriod[] = (periodsData || []).map(row => ({

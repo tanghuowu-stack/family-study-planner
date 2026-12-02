@@ -182,6 +182,21 @@ export interface TaskDisplay extends Task {
   overrideDate?: string;
   overrideNote?: string;
   rolledFromDate?: string;
+  /**
+   * 只改这一次（TASK_11）：这一次改过日期或时间。展示副本上的 startTime / endTime 已换成改后的时间，
+   * originalStartTime / originalEndTime 是系列原来的时间（“原 16:00”）。均为展示字段，永不落库（R3）。
+   */
+  rescheduled?: boolean;
+  originalStartTime?: string;
+  originalEndTime?: string;
+}
+
+/** 今日页原来那天的一行浅灰字“已挪到 12/4 周四 14:00”（TASK_11）：这一次挪去了别的日子 */
+export interface MovedAwayOccurrence {
+  task: Task;
+  occurrenceDate: string;
+  toDate: string;
+  toStartTime?: string;
 }
 
 export interface TaskOccurrenceStatus {
@@ -192,6 +207,9 @@ export interface TaskOccurrenceStatus {
   overrideDate?: string;
   overrideTitle?: string;
   overrideNote?: string;
+  /** 只改这一次（TASK_11）：这一次改到几点（HH:mm）。不填 = 用系列的时间。挪到哪天用 overrideDate */
+  overrideStartTime?: string;
+  overrideEndTime?: string;
   /** 单日完成的实际时间戳（status=done 时写入），统计完成日归因用；历史行可能缺失 */
   completedAt?: string;
   createdAt: string;
@@ -229,7 +247,7 @@ export type TaskDraft = Omit<Task, "id" | "createdAt" | "updatedAt">;
 
 export type ActivityActionType =
   | "create" | "edit" | "complete" | "uncomplete" | "delete" | "batchDelete" | "restore"
-  | "cancelOccurrence" | "postponeOccurrence" | "createHoliday" | "editHoliday" | "deleteHoliday"
+  | "cancelOccurrence" | "postponeOccurrence" | "restoreOccurrence" | "createHoliday" | "editHoliday" | "deleteHoliday"
   | "createCourse" | "editCourse" | "deleteCourse"
   | "recordReading" | "undoReading" | "import" | "export";
 

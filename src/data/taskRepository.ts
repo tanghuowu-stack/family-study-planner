@@ -1,7 +1,7 @@
 import { addDays, eachDayOfInterval, parseISO } from "date-fns";
 import { db } from "./db";
 import type {
-  ActivityActionType, ActivityLog, BackupData, ChecklistItem, Course, MainCategory, OccurrenceStatus, PlanPeriod, ReadingLog, RolloverMode, SyncResult, Task, TaskDisplay,
+  ActivityActionType, ActivityLog, BackupData, ChecklistItem, Course, MainCategory, MovedAwayOccurrence, OccurrenceStatus, PlanPeriod, ReadingLog, RolloverMode, SyncResult, Task, TaskDisplay,
   TaskDraft, TaskOccurrenceStatus, TaskStatus, TaskWriteResult,
 } from "../types/task";
 import { getWeekEndKey, todayKey, toDateKey, toLocalDateKey } from "../utils/date";
@@ -11,6 +11,7 @@ export { scheduleOccursOn } from "../utils/recurrence";
 import { defaultSortOrder, isCourseTask, isOccurrenceSchedule, subCategoryLabel, checklistOnDay } from "../utils/taskMeta";
 import { TASK_SUBJECT_GROUPS, taskSubjectGroup } from "../utils/taskGrouping";
 import { applyWeeklyLog, isWeeklyTimes, weeklyTimesActiveIn } from "../utils/weeklyTimes";
+import { actualDateOf, endOrDefault, isRescheduled, occurrenceDoneStatus, occurrenceWriteStatus, timesOverlap, withinSeries } from "../utils/occurrenceMove";
 
 const makeId = () => crypto.randomUUID();
 const isActiveTask = (task: Task) => !task.deletedAt;
@@ -161,6 +162,7 @@ const isCalendarPlanTask = (task: Task) =>
 function sanitizeTaskWrite(task: Task, previousStatus?: TaskStatus): Task {
   const clean = { ...task } as Task & Partial<TaskDisplay>;
   delete clean.occurrenceDate; delete clean.occurrenceStatus; delete clean.overrideDate; delete clean.overrideNote; delete clean.rolledFromDate;
+  delete clean.rescheduled; delete clean.originalStartTime; delete clean.originalEndTime;
   if (isOccurrenceSchedule(clean)) {
     if (!["todo", "cancelled"].includes(clean.status)) clean.status = previousStatus && ["todo", "cancelled"].includes(previousStatus) ? previousStatus : "todo";
     clean.completedAt = undefined;
@@ -193,8 +195,10 @@ function findPendingOccurrenceDate(task: Task, date: string, byTaskAndDate: Map<
   let key = toDateKey(cursor);
   while (key < date) {
     if (scheduleOccursOn(task, key) && !paused(task, key)) {
-      const status = byTaskAndDate.get(`${task.id}:${key}`)?.status ?? "todo";
-      if (status !== "done" && status !== "cancelled" && status !== "postponed") return key;
+      const row = byTaskAndDate.get(`${task.id}:${key}`);
+      const status = row?.status ?? "todo";
+      // 挪过的那一次（只改这一次，TASK_11）不算欠着：它在挪后的那天显示，不顺延
+      if (status !== "done" && status !== "cancelled" && !isRescheduled(row)) return key;
     }
     cursor = addDays(cursor, 1);
     key = toDateKey(cursor);
@@ -259,6 +263,23 @@ async function stampOccurrenceChecklist(taskId: string, day: string, done: boole
     });
     if (changed) await db.tasks.update(taskId, { checklistItems: items, updatedAt: new Date().toISOString() });
   });
+}
+
+/**
+ * 只改这一次（TASK_11）：挪过 / 改过时间的那一次的展示副本。时间换成改后的（没改时间就用系列的），
+ * originalStartTime 留着显示“原 16:00”。小项按原定日期那一次记（勾选写在同一行上）。纯展示，不写库（R3）。
+ */
+function rescheduledDisplay(task: Task, row: TaskOccurrenceStatus): TaskDisplay {
+  const originalStartTime = task.startTime ?? task.time;
+  const startTime = row.overrideStartTime ?? originalStartTime;
+  const endTime = row.overrideStartTime ? row.overrideEndTime : task.endTime;
+  return {
+    ...task, startTime, time: startTime, endTime,
+    checklistItems: checklistOnDay(task.checklistItems, row.occurrenceDate),
+    status: occurrenceDoneStatus(row.status) as TaskStatus,
+    occurrenceDate: row.occurrenceDate, occurrenceStatus: row.status, overrideDate: actualDateOf(row), overrideNote: row.overrideNote,
+    rescheduled: true, originalStartTime, originalEndTime: task.endTime,
+  };
 }
 
 const asStillOwed = (task: Task, date: string): TaskDisplay => ({
@@ -347,7 +368,8 @@ export const taskRepository = {
           result.push({ ...task, checklistItems: checklistOnDay(task.checklistItems, pendingDate), status: occurrence?.status as TaskStatus ?? "todo", occurrenceDate: pendingDate, occurrenceStatus: occurrence?.status ?? "todo", overrideDate: occurrence?.overrideDate, overrideNote: occurrence?.overrideNote, rolledFromDate: pendingDate });
         } else if (scheduleOccursOn(task, date)) {
           const occurrence = byTaskAndDate.get(`${task.id}:${date}`);
-          if (occurrence?.status !== "cancelled" && occurrence?.status !== "postponed") {
+          // 挪过的那一次（含同一天改时间）不在这里出，由下面按实际日期统一给出
+          if (occurrence?.status !== "cancelled" && !isRescheduled(occurrence)) {
             result.push({ ...task, checklistItems: checklistOnDay(task.checklistItems, date), status: occurrence?.status as TaskStatus ?? "todo", occurrenceDate: date, occurrenceStatus: occurrence?.status ?? "todo", overrideDate: occurrence?.overrideDate, overrideNote: occurrence?.overrideNote });
           }
         } else if (!options?.forCalendar && task.allowRollover && task.rolloverMode === "autoNextDay") {
@@ -355,7 +377,7 @@ export const taskRepository = {
           // findPendingOccurrenceDate 只找未完成的、scheduleOccursOn 只认排期日，两条路都不命中，
           // 任务会从今日页整条消失。已完成的事实必须能在完成那天找到——与 singleDate 的
           // rolledOverCompletedLate 同一原则（2026-09-12）。
-          const settled = occurrences.find((o) => o.taskId === task.id && o.status === "done" && o.occurrenceDate < date && !!o.completedAt && toLocalDateKey(o.completedAt) === date);
+          const settled = occurrences.find((o) => o.taskId === task.id && o.status === "done" && !isRescheduled(o) && o.occurrenceDate < date && !!o.completedAt && toLocalDateKey(o.completedAt) === date);
           if (settled) result.push({ ...task, checklistItems: checklistOnDay(task.checklistItems, settled.occurrenceDate), status: "done", occurrenceDate: settled.occurrenceDate, occurrenceStatus: "done", overrideDate: settled.overrideDate, overrideNote: settled.overrideNote, rolledFromDate: settled.occurrenceDate });
         }
       } else if (scheduleOccursOn(task, date)) {
@@ -401,14 +423,35 @@ export const taskRepository = {
       }
     }
 
-    for (const occurrence of occurrences.filter((item) => item.status === "postponed" && item.overrideDate === date)) {
+    // 只改这一次（TASK_11）：改过日期或时间的那一次，按实际日期、改后的时间出；完成状态照这一行的 status
+    // （以前用 status=postponed 当标记，一勾完成就跑回原日期，2026-12-02 修）。
+    // 原定日期不在系列起止范围内了（系列结束、改了开始日期）就不出；只是改了星期几的照旧出。
+    for (const occurrence of occurrences) {
+      if (!isRescheduled(occurrence) || actualDateOf(occurrence) !== date) continue;
       const task = tasks.find((item) => item.id === occurrence.taskId);
-      if (task && task.mainCategory !== "readingPlan" && isActiveTask(task) && task.childVisible && (!options?.forCalendar || (task.calendarVisibility !== "hide" && isCalendarPlanTask(task)))) result.push({ ...task, checklistItems: checklistOnDay(task.checklistItems, occurrence.occurrenceDate), status: "todo", occurrenceDate: occurrence.occurrenceDate, occurrenceStatus: "postponed", overrideDate: date, overrideNote: occurrence.overrideNote });
+      if (!task || task.mainCategory === "readingPlan" || !task.childVisible || !isOccurrenceSchedule(task) || !withinSeries(task, occurrence.occurrenceDate)) continue;
+      if (options?.forCalendar && (task.calendarVisibility === "hide" || task.status === "cancelled" || !isCalendarPlanTask(task))) continue;
+      result.push(rescheduledDisplay(task, occurrence));
     }
 
     const unique = new Map<string, TaskDisplay>();
     result.forEach((task) => unique.set(`${task.id}:${task.occurrenceDate ?? task.date ?? date}`, task));
     return [...unique.values()].filter((task) => task.status === "done" || !paused(task, date)).sort(taskSort);
+  },
+
+  /**
+   * 只改这一次（TASK_11）：原定在这一天、挪去了别的日子的那几次。今日页原来那天只留一行浅灰字
+   * “已挪到 12/4 周四 14:00”，不进任务列表、不计数、不能勾。系列改了星期几、这一天不再排课的不出。
+   */
+  async getMovedAwayForDate(date: string): Promise<MovedAwayOccurrence[]> {
+    const [allTasks, occurrences] = await Promise.all([db.tasks.toArray(), db.taskOccurrenceStatuses.where("occurrenceDate").equals(date).toArray()]);
+    const tasks = new Map(allTasks.filter(isActiveTask).map((task) => [task.id, task]));
+    return occurrences.flatMap((row) => {
+      if (!isRescheduled(row) || actualDateOf(row) === date) return [];
+      const task = tasks.get(row.taskId);
+      if (!task || task.mainCategory === "readingPlan" || !task.childVisible || !isOccurrenceSchedule(task) || !scheduleOccursOn(task, date)) return [];
+      return [{ task, occurrenceDate: date, toDate: actualDateOf(row), toStartTime: row.overrideStartTime ?? task.startTime ?? task.time }];
+    }).sort((a, b) => taskSort(a.task, b.task));
   },
 
   /**
@@ -469,12 +512,13 @@ export const taskRepository = {
     tasks.forEach((task) => days.forEach((day) => {
       if (!scheduleOccursOn(task, day)) return;
       const occurrence = isOccurrenceSchedule(task) ? occurrenceMap.get(`${task.id}:${day}`) : undefined;
-      if (occurrence?.status === "cancelled" || occurrence?.status === "postponed") return;
+      if (occurrence?.status === "cancelled" || isRescheduled(occurrence)) return;
       addCourse(task);
     }));
-    occurrences.filter((item) => item.status === "postponed" && !!item.overrideDate && item.overrideDate >= startDate && item.overrideDate <= endDate).forEach((item) => {
+    // 挪过的那一次按实际上课那天算（跨周、跨月挪的算在挪到的那一周 / 月），做没做完都算一次，和排课一样
+    occurrences.filter((item) => isRescheduled(item) && actualDateOf(item) >= startDate && actualDateOf(item) <= endDate).forEach((item) => {
       const task = tasks.find((value) => value.id === item.taskId);
-      if (task) addCourse(task);
+      if (task && isOccurrenceSchedule(task) && withinSeries(task, item.occurrenceDate)) addCourse(task);
     });
     const groupOrder = ["语文", "数学", "英语", "兴趣班", "其他"];
     const items = [...counts.values()].sort((a, b) => groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group) || a.label.localeCompare(b.label, "zh-CN"));
@@ -926,7 +970,8 @@ export const taskRepository = {
         if (occurrenceDate) {
           const id = `${taskId}:${occurrenceDate}`;
           const existing = await db.taskOccurrenceStatuses.get(id);
-          const status: OccurrenceStatus = allDone ? "done" : existing?.status === "done" ? "todo" : existing?.status ?? "todo";
+          // 挪过的那一次取消完成后记回 postponed（TASK_11：挪过的标记在 override 字段上，不随完成状态丢）
+          const status: OccurrenceStatus = occurrenceWriteStatus(allDone ? "done" : existing?.status === "done" ? "todo" : existing?.status ?? "todo", isRescheduled(existing));
           // R2：patch 语义，保留 override 字段；completedAt 随 done 状态维护（统计完成日归因依赖）
           // 完成时刻按今日页查看的那天记（不晚于今天），不按实际点的时刻
           const completedAt = status === "done" ? (existing?.status === "done" ? existing.completedAt : completionStampFor(recordDate, now)) : undefined;
@@ -959,9 +1004,83 @@ export const taskRepository = {
       // completedAt 随 done 状态维护：转为 done 记 now，保持 done 保留原值，退出 done 清除（统计完成日归因依赖）
       const stamp = completionStampFor(recordDateFor(asOfDate), now);
       const completedAt = status === "done" ? (existing?.status === "done" ? existing.completedAt ?? stamp : stamp) : undefined;
-      const after = { ...existing, id, taskId, occurrenceDate, status, completedAt, overrideDate: overrideDate ?? existing?.overrideDate, overrideNote: overrideNote ?? existing?.overrideNote, createdAt: existing?.createdAt ?? now, updatedAt: now };
+      const nextOverrideDate = overrideDate ?? existing?.overrideDate;
+      // 挪过的那一次（TASK_11）：改回未完成时记 postponed，挪过的标记不丢
+      const rescheduled = status !== "cancelled" && isRescheduled({ occurrenceDate, status, overrideDate: nextOverrideDate, overrideStartTime: existing?.overrideStartTime });
+      const after = { ...existing, id, taskId, occurrenceDate, status: occurrenceWriteStatus(status, rescheduled), completedAt, overrideDate: nextOverrideDate, overrideNote: overrideNote ?? existing?.overrideNote, createdAt: existing?.createdAt ?? now, updatedAt: now };
       await db.taskOccurrenceStatuses.put(after);
       const action = status === "cancelled" ? "cancelOccurrence" : status === "postponed" ? "postponeOccurrence" : status === "done" ? "complete" : "uncomplete";
+      await writeLog(action, "taskOccurrence", { entityId: id, entityTitle: task?.title, beforeSnapshot: existing, afterSnapshot: after });
+    });
+    return { synced: true };
+  },
+
+  /**
+   * 只改这一次（TASK_11）：把原定 occurrenceDate 的这一次改到 change.date 的 startTime–endTime，其他日子不变。
+   * 写在这一次自己的单日记录上（不另建任务）：已完成的保持完成，没做完（含跳过过的）记 postponed。
+   * 改后的日期和时间都写明，以后系列改时间、改星期几都不影响它。改得和原来一模一样等于恢复原时间。
+   */
+  async rescheduleOccurrence(taskId: string, occurrenceDate: string, change: { date: string; startTime?: string; endTime?: string; note?: string }): Promise<SyncResult> {
+    const task = await db.tasks.get(taskId);
+    if (!task || !isOccurrenceSchedule(task)) throw new Error("只有重复任务能单独改某一次");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(change.date)) throw new Error("请选一个日期");
+    const startTime = change.startTime || undefined;
+    const endTime = startTime ? change.endTime || undefined : undefined;
+    if (startTime && endTime && endTime <= startTime) throw new Error("结束时间要晚于开始时间");
+    const seriesStart = task.startTime ?? task.time;
+    if (change.date === occurrenceDate && (startTime ?? "") === (seriesStart ?? "") && (endTime ?? "") === (startTime ? task.endTime ?? "" : "")) {
+      return this.restoreOccurrence(taskId, occurrenceDate);
+    }
+    const id = `${taskId}:${occurrenceDate}`;
+    const now = new Date().toISOString();
+    await db.transaction("rw", db.taskOccurrenceStatuses, db.activityLogs, async () => {
+      const existing = await db.taskOccurrenceStatuses.get(id);
+      const done = existing?.status === "done";
+      const after: TaskOccurrenceStatus = {
+        ...existing, id, taskId, occurrenceDate,
+        status: done ? "done" : "postponed", completedAt: done ? existing?.completedAt : undefined,
+        overrideDate: change.date, overrideStartTime: startTime, overrideEndTime: endTime, overrideNote: change.note?.trim() || undefined,
+        createdAt: existing?.createdAt ?? now, updatedAt: now,
+      };
+      await db.taskOccurrenceStatuses.put(after);
+      await writeLog("postponeOccurrence", "taskOccurrence", { entityId: id, entityTitle: task.title, beforeSnapshot: existing, afterSnapshot: after });
+    });
+    return { synced: true };
+  },
+
+  /** 恢复原时间（TASK_11）：清掉这一次改到的日期、时间和说明，回到系列的安排；做完的仍是做完 */
+  async restoreOccurrence(taskId: string, occurrenceDate: string): Promise<SyncResult> {
+    const id = `${taskId}:${occurrenceDate}`;
+    const task = await db.tasks.get(taskId);
+    const now = new Date().toISOString();
+    await db.transaction("rw", db.taskOccurrenceStatuses, db.activityLogs, async () => {
+      const existing = await db.taskOccurrenceStatuses.get(id);
+      if (!existing) return;
+      const after: TaskOccurrenceStatus = {
+        ...existing, status: occurrenceDoneStatus(existing.status),
+        overrideDate: undefined, overrideStartTime: undefined, overrideEndTime: undefined, overrideNote: undefined, updatedAt: now,
+      };
+      await db.taskOccurrenceStatuses.put(after);
+      await writeLog("restoreOccurrence", "taskOccurrence", { entityId: id, entityTitle: task?.title, beforeSnapshot: existing, afterSnapshot: after });
+    });
+    return { synced: true };
+  },
+
+  /**
+   * 撤回单日记录的一次操作：把这一行精确恢复成操作前的样子（含改到的日期、时间、说明；操作前没有这一行就回到“没记录”的未完成）。
+   * 不走 setOccurrence 的 patch 语义——撤回“改期”时 patch 会留下改到的日期（2026-12-02 修）。
+   */
+  async restoreOccurrenceSnapshot(taskId: string, occurrenceDate: string, before?: TaskOccurrenceStatus): Promise<SyncResult> {
+    const id = `${taskId}:${occurrenceDate}`;
+    const task = await db.tasks.get(taskId);
+    const now = new Date().toISOString();
+    await db.transaction("rw", db.taskOccurrenceStatuses, db.activityLogs, async () => {
+      const existing = await db.taskOccurrenceStatuses.get(id);
+      const after: TaskOccurrenceStatus = before
+        ? { ...before, id, taskId, occurrenceDate, createdAt: before.createdAt ?? existing?.createdAt ?? now, updatedAt: now }
+        : { id, taskId, occurrenceDate, status: "todo", createdAt: existing?.createdAt ?? now, updatedAt: now };
+      await db.taskOccurrenceStatuses.put(after);
+      const action: ActivityActionType = after.status === "cancelled" ? "cancelOccurrence" : after.status === "done" ? "complete" : isRescheduled(after) ? "postponeOccurrence" : "uncomplete";
       await writeLog(action, "taskOccurrence", { entityId: id, entityTitle: task?.title, beforeSnapshot: existing, afterSnapshot: after });
     });
     return { synced: true };
@@ -1017,6 +1136,20 @@ export const taskRepository = {
   },
 
   async listActivityLogs(limit = 100) { return (await db.activityLogs.orderBy("createdAt").reverse().toArray()).filter((log) => { const before = log.beforeSnapshot as { mainCategory?: string } | undefined; const after = log.afterSnapshot as { mainCategory?: string } | undefined; return log.entityType !== "readingLog" && !["recordReading", "undoReading"].includes(log.actionType) && before?.mainCategory !== "readingPlan" && after?.mainCategory !== "readingPlan"; }).slice(0, limit); },
+
+  /**
+   * 只改这一次（TASK_11）的冲突提示：改到的那天、那段时间里还有哪些没做完的安排（其他课外班、作业、其他安排），
+   * 不含这一次自己。只用来提示，不阻止保存。学校作息另在界面上判断（utils/occurrenceMove SCHOOL_HOURS）。
+   */
+  async findOccurrenceConflicts(taskId: string, occurrenceDate: string, date: string, startTime: string, endTime?: string): Promise<TaskDisplay[]> {
+    const end = endOrDefault(startTime, endTime);
+    return (await this.getTasksForDate(date)).filter((task) => {
+      if (task.id === taskId && (task.occurrenceDate ?? date) === occurrenceDate) return false;
+      if (task.status === "done" || task.status === "cancelled" || !task.childVisible) return false;
+      const otherStart = task.startTime ?? task.time;
+      return !!otherStart && timesOverlap(startTime, end, otherStart, endOrDefault(otherStart, task.endTime, task.estimatedMinutes));
+    });
+  },
 
   async findTimeConflicts(draft: TaskDraft, excludeId?: string) {
     const start = draft.startTime ?? draft.time;

@@ -189,6 +189,8 @@ create table if not exists public.task_occurrence_statuses (
   override_date   date,
   override_title  text,
   override_note   text,
+  override_start_time text,  -- 只改这一次：改到几点（HH:mm），2026-12-02 TASK_11，见 supabase-migration-occurrence-time.sql
+  override_end_time   text,
   completed_at    timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),

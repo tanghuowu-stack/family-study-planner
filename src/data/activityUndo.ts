@@ -12,7 +12,7 @@ import { getRepository } from "./repositoryProvider";
 import type { ActivityLog, Task, TaskOccurrenceStatus } from "../types/task";
 
 const UNDOABLE_TASK_ACTIONS = new Set<ActivityLog["actionType"]>(["create", "delete", "restore", "edit", "complete", "uncomplete"]);
-const UNDOABLE_OCCURRENCE_ACTIONS = new Set<ActivityLog["actionType"]>(["complete", "uncomplete", "cancelOccurrence", "postponeOccurrence"]);
+const UNDOABLE_OCCURRENCE_ACTIONS = new Set<ActivityLog["actionType"]>(["complete", "uncomplete", "cancelOccurrence", "postponeOccurrence", "restoreOccurrence"]);
 
 /** 该条操作记录是否可以撤回 */
 export function canUndoActivityLog(log: ActivityLog): boolean {
@@ -70,9 +70,9 @@ export async function undoActivityLog(log: ActivityLog): Promise<void> {
     const [taskId, occurrenceDate] = (log.entityId ?? "").split(":");
     if (!taskId || !occurrenceDate) throw new Error("记录信息不完整，无法撤回");
     const before = log.beforeSnapshot as TaskOccurrenceStatus | undefined;
-    // completedAt 由 setOccurrence 按 status 自动推算（不接受精确覆盖），occurrence 完成判定
-    // 只看 status 不看 completedAt，这里的近似值不影响任何读取路径。
-    await repo.setOccurrence(taskId, occurrenceDate, before?.status ?? "todo", before?.overrideDate, before?.overrideNote);
+    // 整行精确恢复成操作前的样子（含改到的日期、时间、说明、完成时间）。以前走 setOccurrence 的 patch 语义，
+    // 撤回“改期”时改到的日期留在行上（2026-12-02 随 TASK_11 修）。
+    await repo.restoreOccurrenceSnapshot(taskId, occurrenceDate, before);
     return;
   }
 

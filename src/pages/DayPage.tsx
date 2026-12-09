@@ -77,7 +77,6 @@ export function DayPage(props: Props) {
   const [weeklyHeld, setWeeklyHeld] = useState<Set<string>>(new Set());
   const weeklyReachedRef = useRef<{ date: string; reached: Set<string> } | null>(null);
   const [showDone, setShowDone] = useState(true);
-  const [showWeekDone, setShowWeekDone] = useState(false);
   // 积分（2026-11-24）：分数由完成记录算出，账本（奖励、快照…）在 app_settings；零钱 / 存款余额由记账记录算出
   const [points, setPoints] = useState<PointsContext | null>(null);
   const [timetable, setTimetable] = useState<SchoolTimetable | null>(null);
@@ -271,8 +270,9 @@ export function DayPage(props: Props) {
           <SortableTaskList tasks={timesPending} renderTask={renderTask} onReorder={reorderTasks} />
           {timesPending.length === 0 && <p className="px-4 py-3 text-[15px] font-semibold text-primary">这周的练习都做够了</p>}
           {timesDone.length > 0 && <>
-            <button onClick={() => setShowWeekDone(!showWeekDone)} aria-expanded={showWeekDone} className="flex min-h-11 w-full items-center justify-between border-t border-ink/[0.07] px-3 text-left text-[13px] font-semibold text-muted sm:px-4"><span className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-primary" />已做够 {timesDone.length}</span><ChevronDown className={`h-4 w-4 transition ${showWeekDone ? "rotate-180" : ""}`} /></button>
-            {showWeekDone && <div className="border-t border-ink/[0.07]">{timesDone.map((task) => renderTask(task))}</div>}
+            {/* 2026-12-09 用户：已做够的也展开，不折叠 */}
+            <p className="flex min-h-11 items-center gap-2 border-t border-ink/[0.07] px-3 text-[13px] font-semibold text-muted sm:px-4" data-testid="week-done-heading"><CheckCircle2 className="h-4 w-4 text-primary" />已做够 {timesDone.length}</p>
+            <div className="border-t border-ink/[0.07]">{timesDone.map((task) => renderTask(task))}</div>
           </>}
           {pointsOn && points && <ParentBonusRow ctx={points} onChanged={() => void reloadPoints()} />}
         </section>

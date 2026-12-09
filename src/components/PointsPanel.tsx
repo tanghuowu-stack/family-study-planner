@@ -90,7 +90,7 @@ export function WeekSummaryBanner({ ctx }: { ctx: PointsContext }) {
 
 /**
  * 每周练习最下面一行：家长奖励 +N；本周有提前完成的作业时右边"提前完成 +N"（2026-11-25 起自动加，不再有"待处理"）。
- * iPad / 手机上只显示，点击无反应；Mac 上点击打开家长奖励对话框（docs/TASK_09_points.md §7、§9.3）。
+ * 下面直接列出本周每一笔家长奖励（2026-12-09，不折叠）。iPad / 手机上只显示，点击无反应；Mac 上点击打开家长奖励对话框（docs/TASK_09_points.md §7、§9.3）。
  */
 export function ParentBonusRow({ ctx, onChanged }: { ctx: PointsContext; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
@@ -102,10 +102,24 @@ export function ParentBonusRow({ ctx, onChanged }: { ctx: PointsContext; onChang
     </>
   );
   const rowClass = "flex min-h-11 w-full items-center gap-3 border-t border-ink/[0.07] px-3 text-left text-[13px] font-semibold text-muted sm:px-4";
-  if (!isParentDevice()) return <div className={rowClass} data-testid="parent-bonus-row">{content}</div>;
+  // 2026-12-09：本周有家长奖励就在这一行下面直接列出来（原因、分数），不折叠；撤回的不列
+  const bonuses = ctx.summary.weekBonuses.filter((bonus) => !bonus.revokedAt);
+  const list = bonuses.length > 0 && (
+    <ul className="px-3 pb-2 sm:px-4" data-testid="parent-bonus-list">
+      {bonuses.map((bonus) => (
+        <li key={bonus.id} className="flex items-baseline gap-2 py-1 text-[13px] leading-5">
+          <span className={`w-8 shrink-0 font-bold tabular-nums ${bonus.points < 0 ? "text-rose-700" : "text-primary"}`}>{signed(bonus.points)}</span>
+          <span className="min-w-0 flex-1 text-ink">{bonus.reason}</span>
+          <span className="shrink-0 text-[12px] text-muted">{formatCompactDate(bonus.date)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+  if (!isParentDevice()) return <><div className={rowClass} data-testid="parent-bonus-row">{content}</div>{list}</>;
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className={`${rowClass} hover:bg-stone-50`} data-testid="parent-bonus-row">{content}</button>
+      {list}
       {open && <ParentBonusDialog ctx={ctx} onClose={() => setOpen(false)} onChanged={onChanged} />}
     </>
   );

@@ -1,8 +1,8 @@
 import { Check, Flag, Pencil, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { formatFullDate, fromDateKey, todayKey } from "../utils/date";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { formatFullDate, todayKey } from "../utils/date";
 import { getCalendarAnnotation } from "../data/calendarAnnotations";
-import { currentScheduleItem, durationText, SCHOOL_AFTER_BY_DAY, SCHOOL_AFTERNOON, SCHOOL_DISMISS, SCHOOL_LUNCH, SCHOOL_MORNING, SCHOOL_NAP, type ScheduleItem } from "../data/schoolSchedule";
+import { currentCourseCell, currentScheduleItem, durationText, SCHOOL_AFTER_BY_DAY, SCHOOL_AFTERNOON, SCHOOL_DISMISS, SCHOOL_LUNCH, SCHOOL_MORNING, SCHOOL_NAP, type ScheduleItem } from "../data/schoolSchedule";
 import {
   applyTimetableAfterSchoolFixOnce,
   cloneSchoolTimetable,
@@ -79,12 +79,6 @@ export function TimetablePage({ tabs }: { tabs?: ReactNode } = {}) {
     return () => { active = false; };
   }, []);
 
-  const tomorrow = useMemo(() => {
-    const date = fromDateKey(today);
-    date.setDate(date.getDate() + 1);
-    const index = date.getDay();
-    return index >= 1 && index <= 5 ? TIMETABLE_DAYS[index - 1] : null;
-  }, [today]);
 
   const beginEdit = () => {
     if (!saved) return;
@@ -134,6 +128,8 @@ export function TimetablePage({ tabs }: { tabs?: ReactNode } = {}) {
   }
 
   const holidayStatus = getCalendarAnnotation(today).holidayStatus;
+  // 2026-12-09：课表按当前时刻高亮正在上的那一节（课间、午休、放假不亮）；不再高亮"明天"
+  const live = holidayStatus === "休" ? null : currentCourseCell(now);
 
   return (
     <main className={`school-timetable-page ${editing ? "is-editing" : ""} mx-auto w-full max-w-6xl px-3 pb-content pt-4 sm:px-7 sm:pt-6 lg:px-10`}>
@@ -148,8 +144,8 @@ export function TimetablePage({ tabs }: { tabs?: ReactNode } = {}) {
 
       {/* 2026-11-25（B1）：编辑课表只改课程和"要带课本/工具"，用和只读一样的课程表，每格一个输入框 + 勾选；
           作息时间不在这里改（按学校作息表写在 data/schoolSchedule.ts） */}
-      {!editing ? <ReadView draft={draft} tomorrow={tomorrow} now={now} phoneView={phoneView} onPhoneView={setPhoneView} />
-        : <div className="flex min-h-0 flex-col"><CourseGrid draft={draft} tomorrow={tomorrow} editing onCourse={updateCourse} onCarry={updateHighlight} /></div>}
+      {!editing ? <ReadView draft={draft} live={live} now={now} phoneView={phoneView} onPhoneView={setPhoneView} />
+        : <div className="flex min-h-0 flex-col"><CourseGrid draft={draft} editing onCourse={updateCourse} onCarry={updateHighlight} /></div>}
     </main>
   );
 }
@@ -167,7 +163,9 @@ const SECTION_BADGE: Record<TimetableSection, { color: string; background: strin
   extended: { color: "#2B7656", background: "#E3F0E9" },
 };
 
-function ReadView({ draft, tomorrow, now, phoneView, onPhoneView }: { draft: SchoolTimetable; tomorrow: TimetableDay | null; now: Date; phoneView: "grid" | "schedule"; onPhoneView: (view: "grid" | "schedule") => void }) {
+const LIVE_TONE = { color: "#FFFFFF", background: "#2B7656", boxShadow: "0 0 0 3px #2B765633" };
+
+function ReadView({ draft, live, now, phoneView, onPhoneView }: { draft: SchoolTimetable; live: { day: TimetableDay; slotId: string } | null; now: Date; phoneView: "grid" | "schedule"; onPhoneView: (view: "grid" | "schedule") => void }) {
   return (
     <>
       <div role="tablist" aria-label="课程表 / 作息时间" className="mb-2 grid shrink-0 grid-cols-2 gap-1 rounded-full border border-ink/10 bg-white p-1 sm:hidden">
@@ -178,7 +176,7 @@ function ReadView({ draft, tomorrow, now, phoneView, onPhoneView }: { draft: Sch
       </div>
       <div className="fit-fill grid min-h-0 gap-3 sm:grid-cols-[minmax(0,1fr)_13.5rem] lg:grid-cols-[minmax(0,1fr)_17rem] desk:gap-4">
         <div className={`${phoneView === "grid" ? "flex" : "hidden"} min-h-0 flex-col sm:flex`}>
-          <CourseGrid draft={draft} tomorrow={tomorrow} />
+          <CourseGrid draft={draft} live={live} />
         </div>
         <div className={`${phoneView === "schedule" ? "flex" : "hidden"} min-h-0 flex-col sm:flex`}>
           <DaySchedule now={now} timetable={draft} />
@@ -188,7 +186,7 @@ function ReadView({ draft, tomorrow, now, phoneView, onPhoneView }: { draft: Sch
   );
 }
 
-function CourseGrid({ draft, tomorrow, editing = false, onCourse, onCarry }: { draft: SchoolTimetable; tomorrow: TimetableDay | null; editing?: boolean; onCourse?: (slotIds: string[], day: TimetableDay, value: string) => void; onCarry?: (slotIds: string[], day: TimetableDay, value: boolean) => void }) {
+function CourseGrid({ draft, live = null, editing = false, onCourse, onCarry }: { draft: SchoolTimetable; live?: { day: TimetableDay; slotId: string } | null; editing?: boolean; onCourse?: (slotIds: string[], day: TimetableDay, value: string) => void; onCarry?: (slotIds: string[], day: TimetableDay, value: boolean) => void }) {
   // 课后几段连着是同一门（周三云脑班三段、周五俱乐部前两段）合成一格；编辑时每格分开，方便单独改
   const spans = extendedSpans(draft);
   let classNo = 0;
@@ -204,9 +202,7 @@ function CourseGrid({ draft, tomorrow, editing = false, onCourse, onCarry }: { d
           <tr className="h-10 bg-[#F7F6F3]">
             <th className="border-b border-ink/[0.08]" aria-label="节次" />
             {TIMETABLE_DAYS.map((day) => (
-              <th key={day} className={`border-b border-ink/[0.08] px-1 text-center text-[13px] font-bold sm:text-[14px] ${tomorrow === day ? "bg-primary/[0.08] text-primary" : "text-ink"}`}>
-                {DAY_LABELS[day]}{tomorrow === day && <span className="ml-1 hidden rounded-full bg-primary px-1.5 py-px align-middle text-[10px] font-semibold text-white sm:inline-block">明天</span>}
-              </th>
+              <th key={day} className="border-b border-ink/[0.08] px-1 text-center text-[13px] font-bold text-ink sm:text-[14px]">{DAY_LABELS[day]}</th>
             ))}
           </tr>
         </thead>
@@ -237,9 +233,11 @@ function CourseGrid({ draft, tomorrow, editing = false, onCourse, onCarry }: { d
                       </label>
                     </td>
                   );
+                  // 合并的格子（周三云脑班等）盖住的几段里有现在这一段，也亮
+                  const isLive = !!live && live.day === day && draft.slots.slice(index, index + span).some((item) => item.id === live.slotId);
                   return (
-                    <td key={day} rowSpan={span} className={`border-b border-r border-ink/[0.07] p-[3px] align-middle last:border-r-0 sm:p-1 ${tomorrow === day ? "bg-primary/[0.04]" : ""}`}>
-                      <span className="flex h-full min-h-9 w-full items-center justify-center rounded-lg px-0.5 py-1 text-center text-[14px] font-bold leading-tight sm:min-h-10 sm:text-[16px]" style={courseTone(course)}>
+                    <td key={day} rowSpan={span} aria-current={isLive ? "time" : undefined} data-testid={isLive ? "timetable-live" : undefined} className="border-b border-r border-ink/[0.07] p-[3px] align-middle last:border-r-0 sm:p-1">
+                      <span className="flex h-full min-h-9 w-full items-center justify-center rounded-lg px-0.5 py-1 text-center text-[14px] font-bold leading-tight sm:min-h-10 sm:text-[16px]" style={isLive ? LIVE_TONE : courseTone(course)}>
                         <CourseName course={course} stacked />
                       </span>
                     </td>

@@ -3,6 +3,8 @@
  * 照片上第三节写成“10:30—11:30”，但占用 40 分钟、11:10 开始眼保健操，按 10:30–11:10 记。
  * 改作息时间就改这里（不在课表编辑里）。
  */
+import type { TimetableDay } from "./appSettingsRepository";
+
 export type ScheduleKind = "class" | "break" | "big-break" | "activity";
 
 export interface ScheduleItem {
@@ -95,4 +97,15 @@ export function currentScheduleItem(now: Date): ScheduleItem | null {
   const after = SCHOOL_AFTER_BY_DAY[day] ?? [];
   const all = [...SCHOOL_MORNING.items, SCHOOL_LUNCH, SCHOOL_NAP, ...SCHOOL_AFTERNOON.items, ...after];
   return all.find((entry) => minutes >= toMinutes(entry.start) && minutes < toMinutes(entry.end)) ?? null;
+}
+
+/**
+ * 现在正在上的那一节在课表里的格子：周几 + 哪一节（slot id）。只有上课和课后服务那几段算，课间 / 午餐 / 午休 / 周末返回 null。
+ * 周三云脑班、周五俱乐部 / 文学社在作息里没对应到某一段，按开始时间对到课后第几段（课表里这几段是合并的格子）。
+ */
+export function currentCourseCell(now: Date): { day: TimetableDay; slotId: string } | null {
+  const entry = currentScheduleItem(now);
+  if (!entry || (entry.kind !== "class" && entry.kind !== "activity")) return null;
+  const slotId = entry.slotId ?? ({ "15:55": "extended-1", "16:50": "extended-2", "17:00": "extended-3", "17:30": "extended-3" } as Record<string, string>)[entry.start];
+  return slotId ? { day: (["monday", "tuesday", "wednesday", "thursday", "friday"] as const)[now.getDay() - 1], slotId } : null;
 }

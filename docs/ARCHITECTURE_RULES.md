@@ -250,6 +250,7 @@
 | `data/__tests__/ledgerService.test.ts` | 记账数据层：兑现积分（超过待兑现被拒、兑现后为 0、补勾增加、撤勾变负、删兑现记录积分回来、孩子不能兑）、余额不足不写入、孩子只能改删当天自己记的、软删、对账调整、改利率只有家长 |
 | `lib/__tests__/ledgerRows.test.ts` | 记账存 app_settings：逐条合并（各自新加都保留、取较新、软删不复活、被盖掉的补回）、读写往返；日常写入、拉取（本地新的不回滚、两边一样不重复上传）、维护面板上传 / 下载（Supabase mock） |
 | `data/__tests__/singleOccurrence.test.ts` / `singleOccurrenceCloud.test.ts` | 只改这一次（TASK_11）：旧 bug（挪过的那次勾完成跑回原日期）重现、旧的改期记录照样显示、改时间、挪日期、恢复原时间、完成只记一份、跨周统计、系列改时间 / 星期几 / 结束、顺延、撤回、拉取合并、云端整行 / 勾选只写完成列（Supabase mock） |
+| `data/__tests__/lessonPackages.test.ts` / `lessonPackagesCloud.test.ts` / `components/__tests__/lessonPackagesTab.test.tsx` | 预付课时包（TASK_12）：基本扣课、购买日前不扣、跳过不扣、取消完成退回、改期只算一次、每次扣 2 节、手动调整与撤回、旧包用完转新包、负数与续费后自动扣、开始记录前已上、软删除、删掉重建的系列照样扣、估计上完日子、两台设备合并、被盖掉的补回、上传失败提示（Supabase mock）、iPad 上不显示 |
 | `data/__tests__/completionSync.test.ts` | 勾选链路（§3.6）：本地写完即回调、同任务上传串行、拉取避让在途写入、并发勾选不丢勾（Supabase mock 带闸门）|
 
 **新增功能必须配套的测试级别**：

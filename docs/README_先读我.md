@@ -20,6 +20,7 @@ TASK_08_stats.md       ← 打卡统计（已停用，换成统计 › 练习；
 TASK_09_points.md      ← 每周练习积分与零花钱
 TASK_10_ledger.md      ← 记账（零钱 / 存款 / 利息 / 对账）
 TASK_11_single_occurrence.md ← 重复任务“只改这一次”（改某一次的日期、时间）
+TASK_12_lesson_packages.md ← 预付课时包（统计 › 课时，只在 Mac）
 style.md               ← 界面样式规则（只写现状，各页面版式都以它为准）
 ARCHITECTURE_RULES.md  ← 数据与同步的硬规则
 change-log.md          ← 最近的改动历史（每次改了什么、为什么），本文件只留摘要

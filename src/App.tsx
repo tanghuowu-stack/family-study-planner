@@ -1,4 +1,4 @@
-import { BarChart3, CalendarDays, CalendarRange, Cloud, ClipboardList, Dumbbell, GraduationCap, Home, Plus, Settings, Table2, Wallet } from "lucide-react";
+import { BarChart3, CalendarDays, CalendarRange, Cloud, ClipboardList, Dumbbell, GraduationCap, Home, Plus, Settings, Table2, Ticket, Wallet } from "lucide-react";
 import { addDays } from "date-fns";
 import { lazy, Suspense, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { TaskForm } from "./components/TaskForm";
@@ -44,6 +44,7 @@ import { CelebrationLayer } from "./components/CelebrationLayer";
 import { homeworkCelebrations, markPointsDataReady, practiceCelebrations, type Celebration } from "./data/pointsService";
 import { supabase } from "./lib/supabase";
 import { isParentDevice } from "./utils/device";
+import { showLessonPackages } from "./utils/lessonPackages";
 import { archiveSidebarMemo, deleteSidebarMemoHistory, loadSidebarMemoState, restoreSidebarMemo, saveSidebarMemo, type MemoHistoryEntry, type SidebarMemoSetting } from "./data/appSettingsRepository";
 
 /**
@@ -62,7 +63,9 @@ const navItems = [
   { page: "ledger" as const, label: "记账", icon: Wallet },
 ];
 const PLAN_TABS: SegmentedTab<PlanTab>[] = [{ value: "month", label: "月历", icon: CalendarRange }, { value: "tasks", label: "全部任务", icon: ClipboardList }];
-const STATS_TABS: SegmentedTab<StatsTab>[] = [{ value: "practice", label: "练习", icon: Dumbbell }, { value: "courses", label: "上课", icon: GraduationCap }];
+// 课时（预付课时包，TASK_12）只在 Mac 上有；iPad / 手机上没有这个标签
+const STATS_TABS: SegmentedTab<StatsTab>[] = [{ value: "practice", label: "练习", icon: Dumbbell }, { value: "courses", label: "上课", icon: GraduationCap },
+  ...(showLessonPackages() ? [{ value: "lessons" as const, label: "课时", icon: Ticket }] : [])];
 const PLAN_TAB_KEY = "nav_plan_tab";
 const STATS_TAB_KEY = "nav_stats_tab";
 function useRememberedTab<T extends string>(key: string, tabs: SegmentedTab<T>[]): [T, (value: T) => void] {

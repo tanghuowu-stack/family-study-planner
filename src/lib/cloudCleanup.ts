@@ -8,6 +8,7 @@
  */
 import { db } from "../data/db";
 import { supabase } from "./supabase";
+import { familyRows } from "./cloudPaging";
 
 /** 本地存在但云端没有的行，若 updatedAt 在此窗口内则视为尚未同步的新写入，跳过不删 */
 const RECENT_WRITE_GRACE_MS = 10 * 60 * 1000;
@@ -21,10 +22,8 @@ export interface OccurrenceCleanupPreview {
 
 export async function previewLocalOccurrenceCleanup(familyId: string): Promise<OccurrenceCleanupPreview> {
   if (!supabase) throw new Error("Supabase 未配置");
-  const { data, error } = await supabase
-    .from("task_occurrence_statuses")
-    .select("id")
-    .eq("family_id", familyId);
+  // 必须分页读完：一次查询最多 1000 行，只读一页会把读不到的那部分当成"本地多出来的"删掉（2026-12-12）
+  const { data, error } = await familyRows("task_occurrence_statuses", familyId, "id");
   if (error) throw new Error(`读取云端单次状态失败: ${error.message}`);
   const cloudIds = new Set((data ?? []).map((row) => row.id as string));
   const locals = await db.taskOccurrenceStatuses.toArray();

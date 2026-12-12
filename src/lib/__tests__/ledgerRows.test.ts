@@ -16,6 +16,9 @@ vi.mock("../supabase", () => {
     const builder: Record<string, unknown> = {
       eq: (column: string, value: unknown) => { filters[column] = value; return builder; },
       order: () => builder,
+      gte: () => builder,
+      in: () => builder,
+      range: () => builder,
       maybeSingle: () => Promise.resolve({ data: table === "app_settings" && typeof filters.key === "string" && filters.key in cloud.settings ? { value: cloud.settings[filters.key as string] } : null, error: null }),
       then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => (cloud.failTables.includes(table) ? Promise.reject(new Error(`${table} 断网`)) : Promise.resolve({ data: [], error: null })).then(resolve, reject),
     };

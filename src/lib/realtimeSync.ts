@@ -10,9 +10,12 @@
  *   持续重试不放弃），重订阅前刷新 JWT、清理旧频道防泄漏；重订阅成功照旧补一次全量拉取。
  * - 除 Realtime/前台事件外，增加每 3 分钟定时兜底拉取（页面不可见时跳过，可见时前台事件已即时拉）。
  * - 所有拉取共用 10 秒节流器，避免多路触发叠加。
+ * - 2026-12-12：拉取改成默认只拉变动、每 6 小时整表兜底一次（见 cloudRepository"全量 / 增量"），
+ *   拉取期间顶栏显示"同步中"（lib/syncStatus）。
  */
 import { supabase } from "./supabase";
 import { cloudRepository } from "../data/cloudRepository";
+import { trackSync } from "./syncStatus";
 
 /** 防抖窗口：窗口内多次事件合并成一次拉取，避免批量改动疯狂重渲染 */
 const DEBOUNCE_MS = 600;
@@ -54,7 +57,8 @@ async function doPull(): Promise<void> {
   }
   pulling = true;
   try {
-    await cloudRepository.refreshFromCloud();
+    // 先只拉变动（快），期间顶栏显示"同步中"（2026-12-12）
+    await trackSync(cloudRepository.refreshFromCloud());
     onChange?.();
   } catch (e) {
     console.warn("[realtimeSync] 拉取云端数据失败", e);
@@ -64,6 +68,25 @@ async function doPull(): Promise<void> {
       pendingWhilePulling = false;
       void doPull();
     }
+  }
+  if (cloudRepository.isFullPullDue()) void doFullPull();
+}
+
+let fullPulling = false;
+/**
+ * 距上次整表拉取超过 6 小时：在后台整表分页拉一次兜底。不显示"同步中"（增量那次已经把页面变成最新的了），
+ * 也不占 doPull 的串行锁（整表要几秒，这期间的实时推送照常增量拉）；两者同时跑按 LWW 合并，互不覆盖。
+ */
+async function doFullPull(): Promise<void> {
+  if (fullPulling) return;
+  fullPulling = true;
+  try {
+    await cloudRepository.refreshFromCloud({ full: true });
+    onChange?.();
+  } catch (e) {
+    console.warn("[realtimeSync] 整表兜底拉取失败", e);
+  } finally {
+    fullPulling = false;
   }
 }
 

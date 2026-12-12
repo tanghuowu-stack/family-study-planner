@@ -38,7 +38,9 @@
 
 - **数据源切换**：未配置 Supabase / 未登录 / 无 family_id → 走 IndexedDB 本地模式；已登录且有 family/profile → 走云端模式（Supabase 读写 + IndexedDB 作缓存）。由 `repositoryProvider.getRepository()` 按登录状态选择 `taskRepository`（纯本地）或 `cloudRepository`（云端包装层）。
 - **云端包装层**：`cloudRepository` 的每个写方法都是"先调 `taskRepository` 写本地，再 upsert 云端"。所以**本地永远是先写、先成功的**；云端失败不回滚本地，只挂"未同步"黄标（`sun` 色）提示用户重试。
-- **同步是"拉全量"不是"打补丁"**：Realtime 事件 / 回前台 / 每 3 分钟兜底，收到信号后都只做"拉一次最新云端数据覆盖本地缓存"（`refreshFromCloud`），不做按 payload 的增量 patch（增量 patch 与软删、单次状态的组装逻辑容易冲突）。
+- **同步是"拉一次最新的"不是"打补丁"**：Realtime 事件 / 回前台 / 每 3 分钟兜底，收到信号后都只做"拉一次云端数据、按 LWW 合并进本地缓存"（`refreshFromCloud`），不做按 payload 的增量 patch（增量 patch 与软删、单次状态的组装逻辑容易冲突）。
+- **读整张表必须分页**（2026-12-12）：Supabase 一次查询最多回 1000 行，超出的**不报错、直接截掉**。凡是读整张表（任务、小项、单日状态，维护面板的上传对比 / 下载 / 清理）一律走 `lib/cloudPaging.ts`（`fetchAllPages` / `familyRows`，按 id 分页读完）。曾经整表一次 select，表过了 1000 行后新改的行永远拉不到：iPad 一直看不到 Mac 勾掉的小项。
+- **平时只拉变动，每 6 小时整表兜底**（2026-12-12）：拉取记号存本机 localStorage `cloud_pull_cursor_v1:<familyId>`（上次拉到的最新 `updated_at`，不超过本机此刻）。增量拉 `updated_at ≥ 记号 − 10 分钟` 的行（云端 update 触发器写服务器时间；多拉 10 分钟盖住提交先后和时钟差）；一个任务只要任务行或任何小项变了就把它的小项整份重拉（小项是物理删除，删掉的查不到）。本机第一次、或距上次全量超过 6 小时，整表分页拉一次（先增量、再在后台整表拉，不显示"同步中"、不挡实时推送的增量拉取）。有一张表没拉成，记号不动。打开 / 回前台 / 实时推送触发的拉取期间顶栏显示"同步中"（`lib/syncStatus.ts`）。打开时本机记得账号所属家庭（`cloud_family_v1:<userId>`，只存 id）就不等 profiles 查询，直接开始拉。
 - **冲突用 LWW（last-write-wins）**：云→本地覆盖前按 `updatedAt` 比较，本地较新则跳过（见 R5 与 §3.4）。家庭场景同改一条概率极低，不做复杂合并。
 
 **家长 / 孩子的用法**：Mac 和 iPad 共用同一个 Supabase 家庭账号（同邮箱密码），只用邮箱+密码登录（禁用 Magic Link / OTP / OAuth）。当前一个共享家庭账号，多孩子档案是未来扩展（TASK_06）。
@@ -250,6 +252,7 @@
 | `data/__tests__/ledgerService.test.ts` | 记账数据层：兑现积分（超过待兑现被拒、兑现后为 0、补勾增加、撤勾变负、删兑现记录积分回来、孩子不能兑）、余额不足不写入、孩子只能改删当天自己记的、软删、对账调整、改利率只有家长 |
 | `lib/__tests__/ledgerRows.test.ts` | 记账存 app_settings：逐条合并（各自新加都保留、取较新、软删不复活、被盖掉的补回）、读写往返；日常写入、拉取（本地新的不回滚、两边一样不重复上传）、维护面板上传 / 下载（Supabase mock） |
 | `data/__tests__/singleOccurrence.test.ts` / `singleOccurrenceCloud.test.ts` | 只改这一次（TASK_11）：旧 bug（挪过的那次勾完成跑回原日期）重现、旧的改期记录照样显示、改时间、挪日期、恢复原时间、完成只记一份、跨周统计、系列改时间 / 星期几 / 结束、顺延、撤回、拉取合并、云端整行 / 勾选只写完成列（Supabase mock） |
+| `data/__tests__/cloudPull.test.ts` | 云端拉取（2026-12-12）：表超过 1000 行时分页读完（复现 iPad 看不到 Mac 勾的小项）、服务器上限更小时靠 count 继续读、清理工具不误删读不到的行、增量只拉变动、只有小项变 / 小项被删 / 单日状态变都能拉到、往前多拉 10 分钟不漏、某张表失败记号不动、记号不跑到未来、6 小时后全量兜底（Supabase 内存表 mock，照实执行 eq/gte/in/range 和 1000 行上限）|
 | `data/__tests__/lessonPackages.test.ts` / `lessonPackagesCloud.test.ts` / `components/__tests__/lessonPackagesTab.test.tsx` | 预付课时包（TASK_12）：基本扣课、购买日前不扣、跳过不扣、取消完成退回、改期只算一次、每次扣 2 节、手动调整与撤回、旧包用完转新包、负数与续费后自动扣、开始记录前已上、软删除、删掉重建的系列照样扣、估计上完日子、两台设备合并、被盖掉的补回、上传失败提示（Supabase mock）、iPad 上不显示 |
 | `data/__tests__/completionSync.test.ts` | 勾选链路（§3.6）：本地写完即回调、同任务上传串行、拉取避让在途写入、并发勾选不丢勾（Supabase mock 带闸门）|
 

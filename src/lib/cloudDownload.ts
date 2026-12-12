@@ -4,6 +4,7 @@ import type { Task, TaskOccurrenceStatus, PlanPeriod } from "../types/task";
 import { rowToChecklistItem, rowToTask } from "./cloudRead";
 import { rowToOccurrence } from "./occurrenceRows";
 import { LEDGER_ENTRIES_KEY, normalizeLedgerEntries } from "./ledgerRows";
+import { familyRows, sortChecklist } from "./cloudPaging";
 
 export interface DownloadResult {
   tasks: number;
@@ -24,9 +25,10 @@ export async function downloadCloudDataToLocal(familyId: string): Promise<Downlo
     { data: periodsData, error: periodsError },
     { data: ledgerData, error: ledgerError },
   ] = await Promise.all([
-    supabase.from("tasks").select("*").eq("family_id", familyId),
-    supabase.from("task_checklist_items").select("*").eq("family_id", familyId).order('sort_order', { ascending: true }),
-    supabase.from("task_occurrence_statuses").select("*").eq("family_id", familyId),
+    // 大表分页读完（一次查询最多 1000 行，超出的会被悄悄截掉，见 lib/cloudPaging）
+    familyRows("tasks", familyId),
+    familyRows("task_checklist_items", familyId),
+    familyRows("task_occurrence_statuses", familyId),
     supabase.from("plan_periods").select("*").eq("family_id", familyId),
     supabase.from("app_settings").select("value").eq("family_id", familyId).eq("key", LEDGER_ENTRIES_KEY).maybeSingle(),
   ]);
@@ -54,6 +56,7 @@ export async function downloadCloudDataToLocal(familyId: string): Promise<Downlo
     if (task) task.checklistItems!.push(rowToChecklistItem(row));
   });
 
+  sortChecklist(tasks);
   // 对于空 checklistItems，可以保留空数组，前端会适配
 
   // 3. 映射 occurrenceStatuses

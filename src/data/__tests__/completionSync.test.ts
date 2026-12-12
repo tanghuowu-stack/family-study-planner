@@ -29,6 +29,8 @@ vi.mock("../../lib/supabase", () => {
       eq: () => chain,
       order: () => chain,
       in: () => chain,
+      gte: () => chain,
+      range: () => chain,
       then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => select(table, columns).then(resolve, reject),
     };
     return chain;

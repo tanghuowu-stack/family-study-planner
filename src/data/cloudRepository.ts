@@ -10,6 +10,7 @@ import { db } from "./db";
 import { rowToChecklistItem, rowToTask } from "../lib/cloudRead";
 import { occurrenceToRow, rowToOccurrence, type OccurrenceWriteMode } from "../lib/occurrenceRows";
 import { uploadLocalDataToCloud } from "../lib/cloudUpload";
+import { chunk, fetchAllPages } from "../lib/cloudPaging";
 import { LEDGER_ENTRIES_KEY, ledgerEntriesValue, mergeLedgerEntries, normalizeLedgerEntries } from "../lib/ledgerRows";
 import type {
   Task,
@@ -432,57 +433,149 @@ export async function lwwMerge<T extends { id: string; updatedAt: string }>(tabl
   if (toWrite.length > 0) await table.bulkPut(toWrite);
 }
 
-/** Load all tasks from Supabase and cache to IndexedDB */
-async function fetchAndCacheTasks(familyId: string): Promise<Task[]> {
-  if (!supabase) return db.tasks.toArray();
+// ─── 拉取：全量 / 增量（2026-12-12） ──────────────────────────────────────────
+//
+// 原来每次都整表拉三张大表，而且一次查询最多只回 1000 行（见 lib/cloudPaging）：表超过 1000 行以后
+// 新改的行拉不到（iPad 一直看不到 Mac 勾的小项），整表拉也慢（手机 / iPad 打开要等几秒才变成最新）。现在：
+// - 全量：三张表分页读完。本机第一次拉（还没有拉取记号）和之后每隔 6 小时做一次，兜底一切漏网的行。
+// - 增量：只拉 updated_at 在"上次拉到的最新时间 − 10 分钟"之后的行。云端 update 触发器把 updated_at 写成
+//   服务器时间，改过的行一定排在后面；往前多拉 10 分钟，盖住提交先后、设备时钟差和上传途中的半截状态。
+//   小项会被物理删除（删掉的行没有 updated_at 可查），所以一个任务只要任务行或任何一个小项变了，
+//   就把它的小项整份重拉，拼成完整的 checklistItems 再按 LWW 合并——和全量拉的结果一样。
 
-  const beingWritten = createPullGuard(); // 必须在发请求之前取，才能覆盖"拉取途中写完"的记录
-  const [{ data: tasksData, error: tasksError }, { data: checklistData }] = await Promise.all([
-    supabase.from("tasks").select("*").eq("family_id", familyId),
-    supabase.from("task_checklist_items").select("*").eq("family_id", familyId).order("sort_order"),
-  ]);
+/** 增量拉取往前多拉的时间 */
+const PULL_OVERLAP_MS = 10 * 60 * 1000;
+/** 隔多久做一次全量兜底 */
+export const FULL_PULL_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-  if (tasksError) {
-    console.warn("[cloudRepository] 读取云端任务失败，降级到本地", tasksError.message);
-    return db.tasks.toArray();
+interface PullCursor { since: string; fullAt: number }
+const pullCursorKey = (familyId: string) => `cloud_pull_cursor_v1:${familyId}`;
+
+function readPullCursor(familyId: string): PullCursor | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(pullCursorKey(familyId));
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<PullCursor>;
+    return typeof value.since === "string" && Number.isFinite(Date.parse(value.since)) && typeof value.fullAt === "number" ? { since: value.since, fullAt: value.fullAt } : null;
+  } catch { return null; }
+}
+
+function writePullCursor(familyId: string, cursor: PullCursor): void {
+  try { globalThis.localStorage?.setItem(pullCursorKey(familyId), JSON.stringify(cursor)); } catch { /* 存不下就下次全量拉，不影响正确性 */ }
+}
+
+/** 这批行里最新的 updated_at，但不超过本机此刻（别的设备时钟快、插入时带了未来时间，也不让记号跑到未来） */
+export function latestUpdatedAt(rows: { updated_at?: unknown }[], previous: string | null, now: number): string | null {
+  let max = previous ? Date.parse(previous) : -Infinity;
+  for (const row of rows) {
+    const time = typeof row.updated_at === "string" ? Date.parse(row.updated_at) : NaN;
+    if (Number.isFinite(time) && time > max) max = time;
   }
+  return Number.isFinite(max) ? new Date(Math.min(max, now)).toISOString() : null;
+}
 
-  const tasks = (tasksData || []).map(rowToTask);
-  const taskMap = new Map<string, Task>();
-  tasks.forEach((t) => {
-    t.checklistItems = [];
-    taskMap.set(t.id, t);
-  });
+type CloudRow = Record<string, any>;
+type RowsResult = { data: CloudRow[]; error: { message: string } | null };
 
-  (checklistData || []).forEach((row) => {
-    const task = taskMap.get(row.task_id);
-    if (task) task.checklistItems!.push(rowToChecklistItem(row));
-  });
-
-  // cache to local IndexedDB（LWW：本地更新的记录不被云端旧值覆盖）
-  await lwwMerge(db.tasks, tasks, beingWritten).catch((e) =>
-    console.warn("[cloudRepository] 缓存到本地失败", e)
-  );
-
+/** 任务行 + 小项行 → 带完整 checklistItems 的任务（小项按 sortOrder 排，同序按 id） */
+function assembleTasks(taskRows: CloudRow[], checklistRows: CloudRow[]): Task[] {
+  const tasks = taskRows.map(rowToTask);
+  const byId = new Map<string, Task>();
+  for (const task of tasks) { task.checklistItems = []; byId.set(task.id, task); }
+  for (const row of checklistRows) byId.get(row.task_id)?.checklistItems!.push(rowToChecklistItem(row));
+  for (const task of tasks) task.checklistItems!.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
   return tasks;
 }
 
-/** Load all occurrence statuses from Supabase */
-async function fetchOccurrences(familyId: string): Promise<TaskOccurrenceStatus[]> {
-  if (!supabase) return db.taskOccurrenceStatuses.toArray();
-  const beingWritten = createPullGuard();
-  const { data, error } = await supabase
-    .from("task_occurrence_statuses")
-    .select("*")
-    .eq("family_id", familyId);
-  if (error) {
-    console.warn("[cloudRepository] 读取云端单次状态失败，降级到本地", error.message);
-    return db.taskOccurrenceStatuses.toArray();
+function tableRows(familyId: string, table: string, columns = "*", since?: string): Promise<RowsResult> {
+  return fetchAllPages<CloudRow>((from, to) => {
+    let query = supabase!.from(table).select(columns, { count: "exact" }).eq("family_id", familyId);
+    if (since) query = query.gte("updated_at", since);
+    return query.order("id").range(from, to);
+  });
+}
+
+/** 按一组 id 读行（column 可以是 id 或 task_id）；id 多时分段并行读 */
+async function rowsByIds(familyId: string, table: string, column: string, ids: string[]): Promise<RowsResult> {
+  const parts = await Promise.all(chunk(ids).map((part) => fetchAllPages<CloudRow>((from, to) =>
+    supabase!.from(table).select("*", { count: "exact" }).eq("family_id", familyId).in(column, part).order("id").range(from, to))));
+  const failed = parts.find((part) => part.error);
+  return failed ? { data: [], error: failed.error } : { data: parts.flatMap((part) => part.data), error: null };
+}
+
+interface PulledRows {
+  /** 拼好小项的任务；undefined = 这次没拉成，不合并 */
+  tasks?: Task[];
+  occurrences?: TaskOccurrenceStatus[];
+  /** 用来推进拉取记号的原始行（只在三张表都拉成功时推进） */
+  cursorRows: CloudRow[];
+  ok: boolean;
+}
+
+async function pullAllRows(familyId: string): Promise<PulledRows> {
+  const [tasks, checklist, occurrences] = await Promise.all([
+    tableRows(familyId, "tasks"),
+    tableRows(familyId, "task_checklist_items"),
+    tableRows(familyId, "task_occurrence_statuses"),
+  ]);
+  if (tasks.error || checklist.error) console.warn("[cloudRepository] 读取云端任务失败，这次先用本地", (tasks.error ?? checklist.error)!.message);
+  if (occurrences.error) console.warn("[cloudRepository] 读取云端单次状态失败，这次先用本地", occurrences.error.message);
+  return {
+    tasks: tasks.error || checklist.error ? undefined : assembleTasks(tasks.data, checklist.data),
+    occurrences: occurrences.error ? undefined : occurrences.data.map(rowToOccurrence),
+    cursorRows: [...tasks.data, ...checklist.data, ...occurrences.data],
+    ok: !tasks.error && !checklist.error && !occurrences.error,
+  };
+}
+
+async function pullChangedRows(familyId: string, since: string): Promise<PulledRows> {
+  const after = new Date(Date.parse(since) - PULL_OVERLAP_MS).toISOString();
+  const [tasks, touched, occurrences] = await Promise.all([
+    tableRows(familyId, "tasks", "*", after),
+    tableRows(familyId, "task_checklist_items", "id, task_id, updated_at", after),
+    tableRows(familyId, "task_occurrence_statuses", "*", after),
+  ]);
+  if (occurrences.error) console.warn("[cloudRepository] 读取云端单次状态失败，这次先用本地", occurrences.error.message);
+  let assembled: Task[] | undefined;
+  if (tasks.error || touched.error) {
+    console.warn("[cloudRepository] 读取云端任务失败，这次先用本地", (tasks.error ?? touched.error)!.message);
+  } else {
+    const changed = new Set(tasks.data.map((row) => row.id as string));
+    const onlyItemsChanged = [...new Set(touched.data.map((row) => row.task_id as string))].filter((id) => !changed.has(id));
+    const [moreTasks, checklist] = await Promise.all([
+      rowsByIds(familyId, "tasks", "id", onlyItemsChanged),
+      rowsByIds(familyId, "task_checklist_items", "task_id", [...changed, ...onlyItemsChanged]),
+    ]);
+    if (moreTasks.error || checklist.error) console.warn("[cloudRepository] 读取云端小项失败，这次先用本地", (moreTasks.error ?? checklist.error)!.message);
+    else assembled = assembleTasks([...tasks.data, ...moreTasks.data], checklist.data);
   }
-  const statuses: TaskOccurrenceStatus[] = (data || []).map(rowToOccurrence);
-  // LWW：本地更新的单日状态不被云端旧值覆盖
-  await lwwMerge(db.taskOccurrenceStatuses, statuses, beingWritten).catch(() => {});
-  return statuses;
+  return {
+    tasks: assembled,
+    occurrences: occurrences.error ? undefined : occurrences.data.map(rowToOccurrence),
+    cursorRows: [...tasks.data, ...touched.data, ...occurrences.data],
+    ok: !!assembled && !occurrences.error,
+  };
+}
+
+/** 拉一次任务 / 小项 / 单日状态并按 LWW 写进本地；full 或本机还没拉过时整表拉，否则只拉变动 */
+async function pullTaskData(familyId: string, full: boolean): Promise<void> {
+  const cursor = readPullCursor(familyId);
+  const isFull = full || !cursor;
+  const startedAt = Date.now();
+  const beingWritten = createPullGuard(); // 必须在发请求之前取，才能覆盖"拉取途中写完"的记录
+  const pulled = isFull ? await pullAllRows(familyId) : await pullChangedRows(familyId, cursor!.since);
+  // LWW：本地更新的记录不被云端旧值覆盖；正在上传的记录跳过
+  if (pulled.tasks) await lwwMerge(db.tasks, pulled.tasks, beingWritten).catch((e) => console.warn("[cloudRepository] 缓存到本地失败", e));
+  if (pulled.occurrences) await lwwMerge(db.taskOccurrenceStatuses, pulled.occurrences, beingWritten).catch(() => {});
+  if (!pulled.ok) return; // 有一张表没拉成：记号不动，下次照旧从这里拉
+  const since = latestUpdatedAt(pulled.cursorRows, isFull ? null : cursor!.since, startedAt) ?? cursor?.since;
+  if (!since) return;
+  // 写之前再读一次：全量和增量可能同时在跑，记号只往前走，"上次全量"取较新的
+  const current = readPullCursor(familyId);
+  writePullCursor(familyId, {
+    since: current && Date.parse(current.since) > Date.parse(since) ? current.since : since,
+    fullAt: Math.max(isFull ? startedAt : cursor!.fullAt, current?.fullAt ?? 0),
+  });
 }
 
 /**
@@ -522,6 +615,34 @@ export function syncLedgerEntries(): Promise<void> {
   return run;
 }
 
+/** 假期是硬删除：拉成功就全量覆盖本地缓存，否则另一端删掉的假期会残留；拉失败不动本地 */
+async function pullPlanPeriods(familyId: string): Promise<void> {
+  const { data } = await supabase!.from("plan_periods").select("*").eq("family_id", familyId);
+  if (!data) return;
+  const periods: PlanPeriod[] = data.map((row) => ({
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    isActive: row.is_active,
+    note: row.note ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }));
+  await db.planPeriods.clear().catch(() => {});
+  if (periods.length > 0) await db.planPeriods.bulkPut(periods).catch(() => {});
+}
+
+/** 课程库（TASK_02）：拉成功就全量覆盖本地缓存，避免云端已删的课程残留在本地下拉里 */
+async function pullCourses(familyId: string): Promise<void> {
+  const { data } = await supabase!.from("courses").select("*").eq("family_id", familyId);
+  if (!data) return;
+  const courses: Course[] = data.map(rowToCourse);
+  await db.courses.clear().catch(() => {});
+  if (courses.length > 0) await db.courses.bulkPut(courses).catch(() => {});
+}
+
 // ─── cloudRepository object ──────────────────────────────────────────────────
 
 let _familyId: string | null = null;
@@ -541,7 +662,7 @@ export const cloudRepository = {
   // we can use taskRepository for all complex query logic after a fetch.
 
   async listAll() {
-    if (_familyId) await fetchAndCacheTasks(_familyId);
+    if (_familyId && supabase) await pullTaskData(_familyId, false);
     return taskRepository.listAll();
   },
 
@@ -564,58 +685,29 @@ export const cloudRepository = {
 
   // ── Refresh from cloud (call before rendering a page) ────────────────────
 
-  async refreshFromCloud(): Promise<void> {
+  /**
+   * 拉云端最新数据到本地。默认只拉变动（快）；本机还没拉过、或传 full 时整表分页拉（见上方"全量 / 增量"）。
+   * 任务和假期、课程库并行拉，记账同步也单独并行跑。
+   */
+  async refreshFromCloud(options: { full?: boolean } = {}): Promise<void> {
     if (!_familyId) return;
     // 记账同步一开始就单独跑、和任务拉取并行（2026-11-30：原来排在最后，前面任何一步出错或卡住，
     // 记账就被跳过——Mac 兑现的记录一直没自动传上去，手机也不自动更新）。出错单独提示，不挡其他数据
     const ledger = syncLedgerEntries().catch((e) => notifySyncError("记账云端同步失败", e));
-    try { await cloudRepository.refreshTasksFromCloud(); } finally { await ledger; }
+    try { await cloudRepository.refreshTasksFromCloud(options); } finally { await ledger; }
   },
 
-  async refreshTasksFromCloud(): Promise<void> {
-    if (!_familyId) return;
-    // fetchAndCacheTasks / fetchOccurrences 内部已按 LWW 写入本地缓存，此处不再重复 bulkPut
-    // （否则会用云端旧值无条件覆盖，绕过 LWW 保护）
-    await Promise.all([
-      fetchAndCacheTasks(_familyId),
-      fetchOccurrences(_familyId),
-    ]);
-    // also fetch planPeriods
-    if (supabase) {
-      const { data } = await supabase
-        .from("plan_periods")
-        .select("*")
-        .eq("family_id", _familyId);
-      if (data) {
-        const periods: PlanPeriod[] = data.map((row) => ({
-          id: row.id,
-          name: row.name,
-          type: row.type,
-          startDate: row.start_date,
-          endDate: row.end_date,
-          isActive: row.is_active,
-          note: row.note ?? undefined,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        }));
-        // 假期是硬删除：全量覆盖本地缓存，否则另一端删掉的假期会残留。
-        // 仅在 fetch 成功（data 非 null）时清空，避免请求失败时误删本地缓存。
-        await db.planPeriods.clear().catch(() => {});
-        if (periods.length > 0) await db.planPeriods.bulkPut(periods).catch(() => {});
-      }
+  /** 距上次整表拉取超过 6 小时（或本机还没拉过）：该做一次全量兜底了 */
+  isFullPullDue(now = Date.now()): boolean {
+    if (!_familyId) return false;
+    const cursor = readPullCursor(_familyId);
+    return !cursor || now - cursor.fullAt > FULL_PULL_INTERVAL_MS;
+  },
 
-      // 课程库（TASK_02）
-      const { data: courseData } = await supabase
-        .from("courses")
-        .select("*")
-        .eq("family_id", _familyId);
-      if (courseData) {
-        const courses: Course[] = courseData.map(rowToCourse);
-        // 全量覆盖本地缓存：先清空避免云端已删的课程残留在本地下拉里
-        await db.courses.clear().catch(() => {});
-        if (courses.length > 0) await db.courses.bulkPut(courses).catch(() => {});
-      }
-    }
+  async refreshTasksFromCloud(options: { full?: boolean } = {}): Promise<void> {
+    if (!_familyId || !supabase) return;
+    const familyId = _familyId;
+    await Promise.all([pullTaskData(familyId, !!options.full), pullPlanPeriods(familyId), pullCourses(familyId)]);
   },
 
   // ── Write methods ─────────────────────────────────────────────────────────

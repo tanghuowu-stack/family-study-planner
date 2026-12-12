@@ -12,8 +12,9 @@ import { SCHOOL_HOURS, endOrDefault, isSchoolDay, movedAwayLabel, timesOverlap }
 import { getRepository, isCloudMode, setCloudMode } from "./data/repositoryProvider";
 import { cloudRepository, setCloudSyncErrorHandler } from "./data/cloudRepository";
 import { taskRepository } from "./data/taskRepository";
-import { loadAuthState } from "./lib/cloudAuth";
+import { loadAuthState, peekCachedFamilyId } from "./lib/cloudAuth";
 import { startRealtimeSync, stopRealtimeSync } from "./lib/realtimeSync";
+import { trackSync, useSyncing } from "./lib/syncStatus";
 import type { StatsTab } from "./pages/StatsPage";
 import { SegmentedTabs, type SegmentedTab } from "./components/SegmentedTabs";
 import { DayPage } from "./pages/DayPage";
@@ -98,6 +99,8 @@ export default function App() {
   const [syncErrorToast, setSyncErrorToast] = useState("");
   const [cloudMode, setCloudModeState] = useState(false);
   const [cloudInitializing, setCloudInitializing] = useState(true);
+  /** 正在从云端拿最新数据（打开 / 回前台 / 实时推送触发的拉取），顶栏显示"同步中" */
+  const syncing = useSyncing();
   const [unsyncedTasks, setUnsyncedTasks] = useState<Set<string>>(new Set());
   const [unsyncedItems, setUnsyncedItems] = useState<Set<string>>(new Set());
   const [memo, setMemo] = useState("");
@@ -237,17 +240,27 @@ export default function App() {
   // 早期只在挂载时跑，导致"本次打开时才登录"的设备（新手机/iPad）停在本地模式、
   // 数据库空白，必须手动刷新页面才会拉数据（2026-08-18 修复）。
   const syncCloudSession = async () => {
+    let earlyPull: Promise<boolean> | null = null;
     try {
-      const state = await loadAuthState();
-      if (state.familyId) {
-        setCloudMode(state.familyId);
+      const enterCloud = (familyId: string) => {
+        setCloudMode(familyId);
         setCloudModeState(true);
         setCloudSyncErrorHandler((msg) => notifyFailure(`⚠️ ${msg}，请检查网络`));
-        // 从云端拉取最新数据到本地缓存
-        const pulled = await cloudRepository.refreshFromCloud().then(() => true, (e) => {
-          console.warn("[App] 云端同步失败，降级到本地模式", e);
-          return false;
-        });
+      };
+      // 从云端拉取最新数据到本地缓存（默认只拉变动；本机第一次整表分页拉）
+      const pull = () => trackSync(cloudRepository.refreshFromCloud()).then(() => true, (e) => {
+        console.warn("[App] 云端同步失败，降级到本地模式", e);
+        return false;
+      });
+      // 打开就开始拉（2026-12-12）：本机记得这个账号的家庭，就不等 profiles 查询，拉取和查询同时进行
+      const cachedFamily = await peekCachedFamilyId().catch(() => null);
+      if (cachedFamily) {
+        enterCloud(cachedFamily);
+        earlyPull = pull().then((ok) => { refresh(); return ok; }); // 拉到就刷新，不等 profiles 查询
+      }
+      const state = await trackSync(loadAuthState());
+      if (state.familyId) {
+        const pulled = state.familyId === cachedFamily && earlyPull ? await earlyPull : (enterCloud(state.familyId), await pull());
         // 积分：云端数据拉下来以后才结算上周、套用分值预设（没拉到时不做，免得拿不全的本地缓存结算）
         if (pulled) {
           markPointsDataReady();
@@ -266,6 +279,11 @@ export default function App() {
       }
     } catch (e) {
       console.warn("[App] 云同步初始化失败，使用本地模式", e);
+      // 本机记得的家庭已经进了云端模式（比如这会儿查 profiles 断网了）：照样建订阅，网络恢复后自动追上
+      if (earlyPull) {
+        if (await earlyPull) markPointsDataReady();
+        await startRealtimeSync(refresh).catch(() => {});
+      }
     } finally {
       setCloudInitializing(false);
     }
@@ -451,10 +469,10 @@ export default function App() {
       <SidebarMemo value={memo} variant="sidebar" busy={memoBusy} onFocus={beginMemoEdit} onChange={changeMemo} onBlur={() => void finishMemoEdit()} onComplete={() => void completeMemo()} />
       <div className="mt-auto shrink-0 border-t border-white/10 pt-4">
         {/* 设置入口与云同步状态合在一起：低频维护项（云同步、课程、假期、备份…）都在设置页 */}
-        <button onClick={() => setPage("settings")} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium ${page === "settings" ? "bg-white text-ink" : "text-white/65 hover:bg-white/10 hover:text-white"}`}><Settings className="h-4 w-4" />设置{!cloudInitializing && <span title={cloudMode ? "云端已连接" : "本地模式"} className={`ml-auto inline-flex items-center gap-1.5 text-xs ${page === "settings" ? "text-muted" : "text-white/55"}`}><span className={`h-2 w-2 rounded-full ${cloudMode ? "bg-emerald-400" : "bg-white/30"}`} /><Cloud className="h-3.5 w-3.5" /><span className="sr-only">{cloudMode ? "云端已连接" : "本地模式"}</span></span>}</button>
+        <button onClick={() => setPage("settings")} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium ${page === "settings" ? "bg-white text-ink" : "text-white/65 hover:bg-white/10 hover:text-white"}`}><Settings className="h-4 w-4" />设置{syncing ? <span role="status" className={`ml-auto inline-flex items-center gap-1.5 text-xs ${page === "settings" ? "text-muted" : "text-white/55"}`}><span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />同步中</span> : !cloudInitializing && <span title={cloudMode ? "云端已连接" : "本地模式"} className={`ml-auto inline-flex items-center gap-1.5 text-xs ${page === "settings" ? "text-muted" : "text-white/55"}`}><span className={`h-2 w-2 rounded-full ${cloudMode ? "bg-emerald-400" : "bg-white/30"}`} /><Cloud className="h-3.5 w-3.5" /><span className="sr-only">{cloudMode ? "云端已连接" : "本地模式"}</span></span>}</button>
       </div>
     </aside>
-    <header className="pt-safe sticky top-0 z-40 border-b border-ink/10 bg-paper/95 backdrop-blur-xl desk:hidden"><div className="flex h-12 items-center justify-between px-3 sm:px-4"><button onClick={() => setPage("today")} className="flex items-center gap-2"><img src="/favicon.svg" alt="" className="h-7 w-7 rounded-lg" /><span className="text-left text-[15px] font-bold">小步计划</span></button><div className="flex items-center gap-2">{!cloudInitializing && <span title={cloudMode ? "云端已连接" : "本地模式"} className={`h-2 w-2 rounded-full ${cloudMode ? "bg-emerald-500" : "bg-stone-300"}`} />}<button type="button" aria-label="设置" title="设置" onClick={() => setPage("settings")} className={`flex h-9 w-9 items-center justify-center rounded-lg border ${page === "settings" ? "border-primary/30 bg-primary/10 text-primary" : "border-ink/10 bg-white text-muted hover:text-primary"}`}><Settings className="h-[18px] w-[18px]" /></button><button aria-label="添加任务" onClick={() => setForm({ open: true })} className="flex h-9 w-9 items-center justify-center rounded-lg bg-alert text-white"><Plus className="h-4 w-4" /></button></div></div></header>
+    <header className="pt-safe sticky top-0 z-40 border-b border-ink/10 bg-paper/95 backdrop-blur-xl desk:hidden"><div className="flex h-12 items-center justify-between px-3 sm:px-4"><button onClick={() => setPage("today")} className="flex items-center gap-2"><img src="/favicon.svg" alt="" className="h-7 w-7 rounded-lg" /><span className="text-left text-[15px] font-bold">小步计划</span></button><div className="flex items-center gap-2">{syncing ? <span role="status" className="flex items-center gap-1 text-xs text-muted"><span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />同步中</span> : !cloudInitializing && <span title={cloudMode ? "云端已连接" : "本地模式"} className={`h-2 w-2 rounded-full ${cloudMode ? "bg-emerald-500" : "bg-stone-300"}`} />}<button type="button" aria-label="设置" title="设置" onClick={() => setPage("settings")} className={`flex h-9 w-9 items-center justify-center rounded-lg border ${page === "settings" ? "border-primary/30 bg-primary/10 text-primary" : "border-ink/10 bg-white text-muted hover:text-primary"}`}><Settings className="h-[18px] w-[18px]" /></button><button aria-label="添加任务" onClick={() => setForm({ open: true })} className="flex h-9 w-9 items-center justify-center rounded-lg bg-alert text-white"><Plus className="h-4 w-4" /></button></div></div></header>
     <div className="app-content">
       {page === "today" && <DayPage date={selectedDate} refreshKey={refreshKey} onCelebrate={celebrate} onOpenLedger={() => setPage("ledger")} onOpenTimetable={() => setPage("timetable")} onDateChange={setSelectedDate} onOpenMonth={() => { setPlanTab("month"); setPage("plan"); }} onAddTask={() => setForm({ open: true })} {...actions} />}
       <Suspense fallback={<div className="p-6 text-sm text-muted">加载中…</div>}>

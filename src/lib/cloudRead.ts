@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { db } from "../data/db";
+import { familyRows, sortChecklist } from "./cloudPaging";
 import type { Task, ChecklistItem, TaskOccurrenceStatus, PlanPeriod } from "../types/task";
 
 export interface CloudPreviewResult {
@@ -110,8 +111,8 @@ export async function fetchCloudDataPreview(familyId: string): Promise<CloudPrev
     { count: occurrencesCount, error: occurrencesError },
     { count: periodsCount, error: periodsError }
   ] = await Promise.all([
-    supabase.from("tasks").select("*").eq("family_id", familyId).order('created_at', { ascending: false }),
-    supabase.from("task_checklist_items").select("*").eq("family_id", familyId).order('sort_order', { ascending: true }),
+    familyRows("tasks", familyId),
+    familyRows("task_checklist_items", familyId),
     supabase.from("task_occurrence_statuses").select("*", { count: 'exact', head: true }).eq("family_id", familyId),
     supabase.from("plan_periods").select("*", { count: 'exact', head: true }).eq("family_id", familyId),
   ]);
@@ -121,7 +122,8 @@ export async function fetchCloudDataPreview(familyId: string): Promise<CloudPrev
   if (occurrencesError) throw new Error(`读取云端单次状态失败: ${occurrencesError.message}`);
   if (periodsError) throw new Error(`读取云端假期阶段失败: ${periodsError.message}`);
 
-  const tasks = (tasksData || []).map(rowToTask);
+  // 分页按 id 读回来，这里按创建时间新→旧排（下面取最近 5 条）
+  const tasks = (tasksData || []).map(rowToTask).sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
   const checklistItems = checklistData || [];
 
   // 组装 checklist items
@@ -135,6 +137,8 @@ export async function fetchCloudDataPreview(familyId: string): Promise<CloudPrev
     const task = taskMap.get(row.task_id);
     if (task) task.checklistItems!.push(rowToChecklistItem(row));
   });
+
+  sortChecklist(tasks);
 
   // 统计有效和已删除任务
   let activeTasks = 0;
@@ -177,10 +181,7 @@ export async function checkCloudDiff(familyId: string): Promise<CloudDiffResult>
   const localMap = new Map(localTasks.map(t => [t.id, t]));
 
   // 2. 读取云端任务
-  const { data: tasksData, error: tasksError } = await supabase
-    .from("tasks")
-    .select("*")
-    .eq("family_id", familyId);
+  const { data: tasksData, error: tasksError } = await familyRows("tasks", familyId);
 
   if (tasksError) throw new Error(`读取云端任务失败: ${tasksError.message}`);
 

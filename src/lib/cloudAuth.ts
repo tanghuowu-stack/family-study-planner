@@ -34,6 +34,22 @@ export async function signOut(): Promise<void> {
   await supabase.auth.signOut();
 }
 
+// 记住"这个账号属于哪个家庭"（2026-12-12）：打开时不必先等 profiles 查询（新加坡节点一个来回约 1 秒）
+// 就能开始拉数据；profiles 照样在旁边查，结果不一样以查到的为准。只存 id，不存任何令牌。
+const familyCacheKey = (userId: string) => `cloud_family_v1:${userId}`;
+
+function rememberFamily(userId: string, familyId: string): void {
+  try { globalThis.localStorage?.setItem(familyCacheKey(userId), familyId); } catch { /* 存不下就每次查 */ }
+}
+
+/** 本机已登录、并且上次查到过家庭：直接给出那个家庭 id（不发网络请求，令牌过期时 getSession 会先续期） */
+export async function peekCachedFamilyId(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.user) return null;
+  try { return globalThis.localStorage?.getItem(familyCacheKey(session.user.id)) ?? null; } catch { return null; }
+}
+
 /**
  * 查询当前 session / user / profile / family_id。
  * 如果 profile 不存在，自动创建 family + profile。
@@ -54,6 +70,7 @@ export async function loadAuthState(): Promise<CloudAuthState> {
     .maybeSingle();
 
   if (existing) {
+    rememberFamily(user.id, existing.family_id);
     return { session, user, profile: existing as CloudProfile, familyId: existing.family_id };
   }
 
@@ -82,5 +99,6 @@ export async function loadAuthState(): Promise<CloudAuthState> {
     throw new Error(`创建账号信息失败: ${profileErr.message}`);
   }
 
+  rememberFamily(user.id, familyId);
   return { session, user, profile: newProfile, familyId };
 }

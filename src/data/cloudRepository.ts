@@ -13,6 +13,7 @@ import { uploadLocalDataToCloud } from "../lib/cloudUpload";
 import { chunk, fetchAllPages } from "../lib/cloudPaging";
 import { LEDGER_ENTRIES_KEY, ledgerEntriesValue, mergeLedgerEntries, normalizeLedgerEntries } from "../lib/ledgerRows";
 import type {
+  ChecklistItem,
   Task,
   TaskDraft,
   TaskDisplay,
@@ -27,6 +28,7 @@ import type {
   ActivityLog,
 } from "../types/task";
 import { taskRepository, setActivityLogHook } from "./taskRepository";
+import { isOccurrenceSchedule } from "../utils/taskMeta";
 
 // ─── 云端同步失败回调（由 App.tsx 注册，写失败时提示用户） ──────────────────────
 
@@ -120,34 +122,169 @@ async function pushOccurrenceFull(taskId: string, occurrenceDate: string): Promi
   });
 }
 
-/** 勾选类写入的云端阶段：任务本体（含小项）→ 单日状态 → 联动的父任务。返回是否全部同步成功 */
-async function pushCompletionToCloud(familyId: string, taskId: string, occurrenceDate?: string, parentId?: string): Promise<boolean> {
-  let synced = true;
-  const updated = await db.tasks.get(taskId);
-  if (updated) {
-    await withRetry(() => upsertTask(updated, familyId)).catch((e) => {
-      notifySyncError("任务云端同步失败", e);
-      synced = false;
-    });
+// ─── 勾选只传改动的那几列（2026-12-12） ─────────────────────────────────────────
+//
+// 原来勾一下就把整个任务（任务行所有列 + 全部小项，再删掉云端多出来的小项）用本机数据整份覆盖上去。
+// 本机数据要是旧的（手机 / iPad 刚打开、还没同步完就勾），就会把另一台设备刚勾的小项改回未勾、
+// 刚改的标题改回去、刚加的小项删掉。现在：
+// - 勾一个小项：云端只改这一项的 done / completed_date；再把云端这个任务的全部小项读回来合并进本地
+//   （本机还有没传完的勾选的小项保留本地值），按合并后的小项重算完成状态，任务行只改 status / completed_at。
+// - 整体勾完成 / 取消：只上传这次真正变了的小项（同样只改那两列），任务行只改完成相关的两列。
+// - 云端还没有这个任务（从没传上去过，比如新建时断网）：才整份上传。
+// - 只改、不新增、不删除小项；别的设备删掉的小项，这边勾了也不会被加回去。
+
+/** 本机还没传完的小项勾选：taskId → itemId → 排队中的次数。读回云端小项时这些保留本地值 */
+const pendingItemToggles = new Map<string, Map<string, number>>();
+
+function markItemPending(taskId: string, itemId: string, delta: 1 | -1): void {
+  const items = pendingItemToggles.get(taskId) ?? new Map<string, number>();
+  const left = (items.get(itemId) ?? 0) + delta;
+  if (left > 0) items.set(itemId, left); else items.delete(itemId);
+  if (items.size > 0) pendingItemToggles.set(taskId, items); else pendingItemToggles.delete(taskId);
+}
+
+/** 还在排队的小项；正在上传的这一项本身不算（除非之后又点过它） */
+function pendingItems(taskId: string, uploading: string): Set<string> {
+  const items = pendingItemToggles.get(taskId);
+  return new Set([...(items?.entries() ?? [])].filter(([id, count]) => id !== uploading || count > 1).map(([id]) => id));
+}
+
+/** 小项在云端的 id（老数据没有 id 时和 checklistItemRows 用同一个兜底规则） */
+const cloudItemId = (task: Task, item: ChecklistItem, index: number) => item.id ?? `${task.id}:ci:${index}`;
+
+/** 任务行只改完成相关的两列；返回云端有没有这一行（没有＝从没传上去过） */
+async function updateTaskCompletion(task: Task, familyId: string): Promise<boolean> {
+  if (!supabase) return true;
+  const { data, error } = await supabase.from("tasks")
+    .update({ status: task.status ?? "todo", completed_at: toTimestampOrNull(task.completedAt) })
+    .eq("id", task.id).eq("family_id", familyId).select("id");
+  if (error) throw new Error(`云端保存完成状态失败: ${error.message}`);
+  return (data?.length ?? 0) > 0;
+}
+
+/** 小项只改 done / completed_date 两列（值一样的合成一次请求），不新增、不删除；返回云端找到的小项 id */
+async function updateItemCompletion(task: Task, itemIds: Set<string> | null, familyId: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  if (!supabase) return found;
+  const groups = new Map<string, { done: boolean; completed_date: string | null; ids: string[] }>();
+  (task.checklistItems ?? []).forEach((item, index) => {
+    const id = cloudItemId(task, item, index);
+    if (itemIds && !itemIds.has(id)) return;
+    const done = item.done ?? false;
+    const completedDate = toDateOrNull(item.completedDate);
+    const key = `${done}|${completedDate ?? ""}`;
+    const group = groups.get(key) ?? { done, completed_date: completedDate, ids: [] };
+    group.ids.push(id);
+    groups.set(key, group);
+  });
+  for (const { done, completed_date, ids } of groups.values()) {
+    const { data, error } = await supabase.from("task_checklist_items")
+      .update({ done, completed_date })
+      .in("id", ids).eq("family_id", familyId).select("id");
+    if (error) throw new Error(`云端更新小项失败: ${error.message}`);
+    for (const row of data ?? []) found.add(row.id as string);
   }
+  return found;
+}
+
+async function cloudTaskExists(taskId: string, familyId: string): Promise<boolean> {
+  if (!supabase) return true;
+  const { data, error } = await supabase.from("tasks").select("id").eq("id", taskId).eq("family_id", familyId).limit(1);
+  if (error) throw new Error(`云端读取任务失败: ${error.message}`);
+  return (data?.length ?? 0) > 0;
+}
+
+async function fetchCloudChecklist(taskId: string, familyId: string): Promise<ChecklistItem[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from("task_checklist_items").select("*").eq("task_id", taskId).eq("family_id", familyId);
+  if (error) throw new Error(`云端读取小项失败: ${error.message}`);
+  return (data ?? []).map(rowToChecklistItem).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+}
+
+/** 单日状态 + 父任务的完成状态跟着上传 */
+async function pushOccurrenceAndParent(familyId: string, taskId: string, occurrenceDate: string | undefined, parentIds: (string | undefined)[]): Promise<void> {
   if (occurrenceDate) {
     const occ = await db.taskOccurrenceStatuses.get(`${taskId}:${occurrenceDate}`);
-    if (occ) {
-      await withRetry(() => upsertOccurrence(occ, familyId)).catch((e) => {
-        notifySyncError("单日状态云端同步失败", e);
-        synced = false;
-      });
-    }
+    if (occ) await withRetry(() => upsertOccurrence(occ, familyId));
   }
-  if (parentId) {
+  for (const parentId of new Set(parentIds.filter((id): id is string => !!id))) {
     const parent = await db.tasks.get(parentId);
-    if (parent) {
-      await withRetry(() => upsertTask(parent, familyId)).catch((e) =>
-        notifySyncError("父任务云端同步失败", e)
-      );
-    }
+    if (parent) await withRetry(() => updateTaskCompletion(parent, familyId)).catch((e) => notifySyncError("父任务云端同步失败", e));
   }
-  return synced;
+}
+
+/** 勾一个小项的云端阶段（见上方说明）。返回是否全部同步成功 */
+async function pushChecklistToggle(familyId: string, taskId: string, itemId: string, occurrenceDate: string | undefined, parentId: string | undefined): Promise<boolean> {
+  try {
+    const local = await db.tasks.get(taskId);
+    if (!local) return true;
+    const index = (local.checklistItems ?? []).findIndex((item) => item.id === itemId);
+    if (index < 0) return true;
+    const found = await withRetry(() => updateItemCompletion(local, new Set([cloudItemId(local, local.checklistItems![index], index)]), familyId));
+    if (found.size === 0 && !(await withRetry(() => cloudTaskExists(taskId, familyId)))) {
+      // 云端还没有这个任务：整份传上去
+      await withRetry(() => upsertTask(local, familyId));
+      await pushOccurrenceAndParent(familyId, taskId, occurrenceDate, [parentId]);
+      return true;
+    }
+    // 云端有任务、没这一项＝别的设备删掉了：不加回去，读回云端小项后本地也会去掉
+    const cloudItems = await withRetry(() => fetchCloudChecklist(taskId, familyId));
+    const merged = await taskRepository.mergeCloudChecklist(taskId, cloudItems, pendingItems(taskId, itemId), occurrenceDate);
+    const latest = merged.task ?? (await db.tasks.get(taskId));
+    if (latest && !isOccurrenceSchedule(latest)) await withRetry(() => updateTaskCompletion(latest, familyId));
+    await pushOccurrenceAndParent(familyId, taskId, occurrenceDate, [parentId, merged.parentId]);
+    return true;
+  } catch (e) {
+    notifySyncError("勾选云端同步失败", e);
+    return false;
+  }
+}
+
+/** 整体勾完成 / 取消的云端阶段：changedItemIds 为 null 时传全部小项。返回是否全部同步成功 */
+async function pushStatusChange(familyId: string, taskId: string, occurrenceDate: string | undefined, parentId: string | undefined, changedItemIds: Set<string> | null): Promise<boolean> {
+  try {
+    const local = await db.tasks.get(taskId);
+    if (!local) return true;
+    const exists = isOccurrenceSchedule(local) ? await withRetry(() => cloudTaskExists(taskId, familyId)) : await withRetry(() => updateTaskCompletion(local, familyId));
+    if (!exists) {
+      await withRetry(() => upsertTask(local, familyId));
+    } else if (local.checklistItems?.length && (changedItemIds === null || changedItemIds.size > 0)) {
+      await withRetry(() => updateItemCompletion(local, changedItemIds, familyId));
+    }
+    await pushOccurrenceAndParent(familyId, taskId, occurrenceDate, [parentId]);
+    return true;
+  } catch (e) {
+    notifySyncError("完成状态云端同步失败", e);
+    return false;
+  }
+}
+
+/**
+ * 手动重试（任务旁的黄标）：整份上传本机的任务和这一天的单日状态。黄标也用于新建 / 编辑 / 记录 / 每周记录
+ * 上传失败，这些都要整份传，所以重试保持整份；这是失败后用户主动点的，不是平时勾选的路径。
+ */
+async function pushWholeTask(familyId: string, taskId: string, occurrenceDate: string | undefined): Promise<boolean> {
+  try {
+    const local = await db.tasks.get(taskId);
+    if (local) await withRetry(() => upsertTask(local, familyId));
+    await pushOccurrenceAndParent(familyId, taskId, occurrenceDate, []);
+    return true;
+  } catch (e) {
+    notifySyncError("任务云端同步失败", e);
+    return false;
+  }
+}
+
+/** 本地写入前后小项的差别：done 或 completedDate 变了的那些（云端 id） */
+function changedItems(before: Task | undefined, after: Task | undefined): Set<string> {
+  const previous = new Map((before?.checklistItems ?? []).map((item, index) => [cloudItemId(before!, item, index), item]));
+  const changed = new Set<string>();
+  (after?.checklistItems ?? []).forEach((item, index) => {
+    const id = cloudItemId(after!, item, index);
+    const old = previous.get(id);
+    if (!old || !!old.done !== !!item.done || (old.completedDate ?? null) !== (item.completedDate ?? null)) changed.add(id);
+  });
+  return changed;
 }
 
 const completionGuardKeys = (taskId: string, occurrenceDate?: string, parentId?: string) =>
@@ -887,12 +1024,14 @@ export const cloudRepository = {
    * 返回的 Promise 仍等上传结束，synced 表示是否已确认同步到云端。
    */
   async setDisplayStatus(task: TaskDisplay, status: TaskStatus, asOfDate?: string, onLocalWrite?: () => void): Promise<SyncResult> {
+    const before = await db.tasks.get(task.id);
     const { parentId } = await taskRepository.setDisplayStatus(task, status, asOfDate);
     onLocalWrite?.();
     if (!_familyId) return { parentId, synced: true };
     const familyId = _familyId;
+    const changed = changedItems(before, await db.tasks.get(task.id));
     const synced = await enqueueCompletionSync(task.id, completionGuardKeys(task.id, task.occurrenceDate, parentId), () =>
-      pushCompletionToCloud(familyId, task.id, task.occurrenceDate, parentId));
+      pushStatusChange(familyId, task.id, task.occurrenceDate, parentId, changed));
     return { parentId, synced };
   },
 
@@ -945,8 +1084,9 @@ export const cloudRepository = {
     onLocalWrite?.();
     if (!_familyId) return { parentId, synced: true };
     const familyId = _familyId;
+    markItemPending(taskId, itemId, 1);
     const synced = await enqueueCompletionSync(taskId, completionGuardKeys(taskId, occurrenceDate, parentId), () =>
-      pushCompletionToCloud(familyId, taskId, occurrenceDate, parentId));
+      pushChecklistToggle(familyId, taskId, itemId, occurrenceDate, parentId)).finally(() => markItemPending(taskId, itemId, -1));
     return { parentId, synced };
   },
 
@@ -955,7 +1095,7 @@ export const cloudRepository = {
     if (!_familyId) return true;
     const familyId = _familyId;
     return enqueueCompletionSync(taskId, completionGuardKeys(taskId, occurrenceDate), () =>
-      pushCompletionToCloud(familyId, taskId, occurrenceDate));
+      pushWholeTask(familyId, taskId, occurrenceDate));
   },
 
   async setOccurrence(

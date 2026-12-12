@@ -993,6 +993,47 @@ export const taskRepository = {
     return { parentId, synced: true };
   },
 
+  /**
+   * 勾选上传后对齐云端小项（2026-12-12，云端包装层调用）：勾一项只上传那一项，再把云端这个任务的
+   * 全部小项读回来写进本地——别的设备勾的、删的、加的都对上。keepLocal 里的小项（本机还有没传完的勾选）
+   * 保留本地值。小项变了就按合并后的小项重算完成状态：普通任务算本体，重复任务算 occurrenceDate 那一次。
+   * 返回合并后的任务和需要跟着上传的父任务 id；小项没变化时不写库。
+   */
+  async mergeCloudChecklist(taskId: string, cloudItems: ChecklistItem[], keepLocal: Set<string>, occurrenceDate?: string): Promise<{ task?: Task; parentId?: string; changed: boolean }> {
+    let parentId: string | undefined;
+    let changed = false;
+    await db.transaction("rw", db.tasks, db.taskOccurrenceStatuses, db.activityLogs, async () => {
+      const task = await db.tasks.get(taskId);
+      if (!task || task.deletedAt) return;
+      const local = task.checklistItems ?? [];
+      const localById = new Map(local.map((item) => [item.id, item]));
+      const cloudIds = new Set(cloudItems.map((item) => item.id));
+      const merged = [
+        ...cloudItems.map((item) => (keepLocal.has(item.id) && localById.has(item.id) ? localById.get(item.id)! : item)),
+        ...local.filter((item) => !cloudIds.has(item.id) && keepLocal.has(item.id)),
+      ].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      const signature = (items: ChecklistItem[]) => JSON.stringify(items.map((item) => [item.id, item.title, !!item.done, item.completedDate ?? null, item.sortOrder ?? 0, item.estimatedMinutes ?? null, item.actualMinutes ?? null]));
+      if (signature(merged) === signature(local)) return;
+      changed = true;
+      const now = new Date().toISOString();
+      await db.tasks.update(taskId, { checklistItems: merged, updatedAt: now });
+      if (!isOccurrenceSchedule(task)) {
+        parentId = (await recomputeStatusFromChecklist(taskId, task)).parentId;
+        return;
+      }
+      if (!occurrenceDate || merged.length === 0) return;
+      const id = `${taskId}:${occurrenceDate}`;
+      const existing = await db.taskOccurrenceStatuses.get(id);
+      const allDone = merged.every((item) => item.done && item.completedDate === occurrenceDate);
+      if (allDone === (existing?.status === "done")) return;
+      const status: OccurrenceStatus = occurrenceWriteStatus(allDone ? "done" : existing?.status === "done" ? "todo" : existing?.status ?? "todo", isRescheduled(existing));
+      const completedAt = status === "done" ? completionStampFor(occurrenceDate, now) : undefined;
+      await db.taskOccurrenceStatuses.put({ ...existing, id, taskId, occurrenceDate, status, completedAt, createdAt: existing?.createdAt ?? now, updatedAt: now });
+      await writeLog(status === "done" ? "complete" : "uncomplete", "taskOccurrence", { entityId: id, entityTitle: task.title, beforeSnapshot: existing, afterSnapshot: { status, checklistItems: merged } });
+    });
+    return { task: await db.tasks.get(taskId), parentId, changed };
+  },
+
   /** asOfDate：今日页查看的那天，转为 done 时完成时刻记为那天（不晚于今天）；不传记现在 */
   async setOccurrence(taskId: string, occurrenceDate: string, status: OccurrenceStatus, overrideDate?: string, overrideNote?: string, asOfDate?: string): Promise<SyncResult> {
     const id = `${taskId}:${occurrenceDate}`;

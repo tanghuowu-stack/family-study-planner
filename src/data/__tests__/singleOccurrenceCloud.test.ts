@@ -6,22 +6,31 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const captured = vi.hoisted(() => ({ upserts: {} as Record<string, Record<string, unknown>[]> }));
 
-vi.mock("../../lib/supabase", () => ({
-  supabaseConfigured: true,
-  supabase: {
-    from: (table: string) => ({
-      upsert: (rows: Record<string, unknown> | Record<string, unknown>[]) => {
-        (captured.upserts[table] ??= []).push(...(Array.isArray(rows) ? rows : [rows]));
-        return Promise.resolve({ error: null });
-      },
-      insert: () => Promise.resolve({ error: null }),
-      delete: () => ({ in: () => Promise.resolve({ error: null }), eq: () => Promise.resolve({ error: null }) }),
-      select: () => ({
-        eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }),
+vi.mock("../../lib/supabase", () => {
+  const emptyChain = (): Record<string, unknown> => {
+    const chain: Record<string, unknown> = {
+      eq: () => chain, in: () => chain, limit: () => chain, order: () => chain, select: () => chain,
+      then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    return chain;
+  };
+  return {
+    supabaseConfigured: true,
+    supabase: {
+      from: (table: string) => ({
+        upsert: (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+          (captured.upserts[table] ??= []).push(...(Array.isArray(rows) ? rows : [rows]));
+          return Promise.resolve({ error: null });
+        },
+        insert: () => Promise.resolve({ error: null }),
+        delete: () => ({ in: () => Promise.resolve({ error: null }), eq: () => Promise.resolve({ error: null }) }),
+        // 读：一律空（云端没有这个任务 → 勾选走整份上传）；改：一律没改到行
+        select: () => emptyChain(),
+        update: () => emptyChain(),
       }),
-    }),
-  },
-}));
+    },
+  };
+});
 
 import { db } from "../db";
 import { taskRepository } from "../taskRepository";

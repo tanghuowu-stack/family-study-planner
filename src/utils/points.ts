@@ -46,18 +46,18 @@ export const PRACTICE_POINTS_MAX = 20;
  * 现在按"显示名"（taskShortName：标题，空标题用分类名）找关键词；同时命中两项以上的不猜，列出来。
  * short 是提示里用的短名（"钢琴 +2　背诗 +1　听写 +1"）。
  */
-export interface PracticePreset { title: string; short: string; points: number; extraScores: boolean; match: RegExp; exclude?: RegExp }
+export interface PracticePreset { title: string; short: string; points: number; extraScores: boolean; match: RegExp; exclude?: RegExp; showCount?: boolean }
 
 export const PRACTICE_PRESETS: PracticePreset[] = [
   { title: "钢琴练习", short: "钢琴", points: 2, extraScores: true, match: /钢琴|练琴/ },
   { title: "我爱背诗", short: "背诗", points: 1, extraScores: true, match: /背诗/ },
   { title: "英语单词听写", short: "听写", points: 1, extraScores: true, match: /听写/, exclude: /语文|中文|汉字|生字/ },
-  { title: "RAZ阅读", short: "RAZ", points: 1, extraScores: false, match: /RAZ/ },
-  { title: "FCE语用", short: "FCE语用", points: 1, extraScores: false, match: /语用/ },
-  { title: "FCE阅读", short: "FCE阅读", points: 2, extraScores: true, match: /FCE.*(阅读|READING)/ },
-  { title: "FCE听力", short: "FCE听力", points: 1, extraScores: true, match: /FCE.*(听力|LISTENING)/ },
+  { title: "RAZ阅读", showCount: true, short: "RAZ", points: 1, extraScores: false, match: /RAZ/ },
+  { title: "FCE语用", showCount: true, short: "FCE语用", points: 1, extraScores: false, match: /语用/ },
+  { title: "FCE阅读", showCount: true, short: "FCE阅读", points: 2, extraScores: true, match: /FCE.*(阅读|READING)/ },
+  { title: "FCE听力", showCount: true, short: "FCE听力", points: 1, extraScores: true, match: /FCE.*(听力|LISTENING)/ },
   // 2026-11-25 用户：小白鸥改成每页 3 分；标题写"小白鸥"或"小白欧"都认
-  { title: "小白鸥", short: "小白鸥", points: 3, extraScores: true, match: /小白[欧鸥]/ },
+  { title: "小白鸥", showCount: true, short: "小白鸥", points: 3, extraScores: true, match: /小白[欧鸥]/ },
 ];
 
 export const normalizePresetTitle = (title: string) => title.replace(/\s+/g, "").toUpperCase();

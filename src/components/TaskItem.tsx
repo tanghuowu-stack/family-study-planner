@@ -6,6 +6,8 @@ import type { ChecklistItem, TaskDisplay, TaskStatus } from "../types/task";
 import { WEEKLY_LOG_DAY_MAX, type WeeklyTimesProgress } from "../utils/weeklyTimes";
 import { STATUS_META, canEndRecurring, canExtendRecurring, isOccurrenceSchedule, taskShortName } from "../utils/taskMeta";
 import { formatCompactDate, todayKey } from "../utils/date";
+import { backfillLocked } from "../utils/device";
+import { findPracticePreset } from "../utils/points";
 import { originalLabel } from "../utils/occurrenceMove";
 
 interface Props {
@@ -23,11 +25,7 @@ interface Props {
     pointValue?: number;
     /** 记这一下能多得几分：今天打勾时圆点上方飘出"+2"（补记以前的日子不飘） */
     gainFor?: (date: string, delta: number) => number;
-    /** 能不能在过去的日子上补记（只有 Mac 上可以，docs/TASK_09_points.md §7） */
-    allowPast?: boolean;
   };
-  /** 勾选框、小项点不了（iPad / 手机上查看过去的日子：补记只在 Mac 上） */
-  readOnly?: boolean;
   /** 小项默认收起成一行"还有 N 项"，点开再勾（今日页"本周作业"：一周的事不必每天摊开全部小项） */
   collapseChecklist?: boolean;
   /** 截止标签（今日页"本周作业"里的"周五截止"、截止日当天的"今天截止"）：today 红、soon（明天）琥珀、其余主色 */
@@ -127,7 +125,8 @@ function ChecklistRing({ completed, total, done, label }: { completed: number; t
   );
 }
 
-export function TaskItem({ task, compact = false, viewDate, readOnly = false, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrencePostpone, onOccurrenceRestore, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
+export function TaskItem({ task, compact = false, viewDate, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrencePostpone, onOccurrenceRestore, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
+  const readOnly = backfillLocked(viewDate, todayKey());
   const [menu, setMenu] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -433,15 +432,17 @@ const WEEKDAY_SHORT = ["一", "二", "三", "四", "五", "六", "日"];
 
 /** 每周几次：一周七天的圆点，点哪天记哪天（以前的日子就是补记；今天以后、任务结束以后的点不了）。
  *  2026-11-17 用户反馈定稿：
- *  - 左键 / 轻点：没记 → 打 ✓（记 1 份）；记了 1 份 → 取消；记了好几份 → 打开填数（不一下清掉好几本）。
+ *  - 左键 / 轻点：没记 → 记 1 份；记了 1 份 → 取消；记了好几份 → 打开填数（不一下清掉好几本）。
  *  - 右键 / 长按：圆点下弹出小输入框，填这天做了几本 / 几篇，回车或点别处保存，填 0 清掉。
- *  - 做了 1 份显示 ✓，好几份显示数字；查看的那天加浅色外圈。不放加减按钮、不写说明文字。
+ *  - 按量练习显示数字（含 1），每天一次的练习显示 ✓；查看的那天加浅色外圈。不放加减按钮、不写说明文字。
  *  - 不限制在任务开始日之后：每周几次按整周算，今天刚改成每周几次的也能给本周一补记。 */
 function WeeklyTimesBar({ task, weekly, viewDate }: { task: TaskDisplay; weekly: NonNullable<Props["weekly"]>; viewDate?: string }) {
   const { progress, onLog } = weekly;
   const today = todayKey();
-  // 今天以后、任务结束以后的点不了；以前的日子只有 Mac 上能补记（iPad / 手机上只能记今天）
-  const loggable = (date: string) => date <= today && (weekly.allowPast !== false || date === today) && (!task.endDate || date <= task.endDate);
+  // 按圆点自己的日期判断，翻到上一周也能补昨天。
+  const loggable = (date: string) => date <= today && !backfillLocked(date, today) && (!task.endDate || date <= task.endDate);
+  // 有些按份练习（如 FCE 听力的 part）用“次”记录，沿用现有练习预设识别。
+  const showCount = progress.unit !== "次" || findPracticePreset(task)?.showCount;
   const [editing, setEditing] = useState<string>();
   // 今天每记一次，屏幕正中弹出"+2 分"（不得分时"✓ 做完了"）小胶囊：数字从下往上弹出、后面炸开一圈彩色散花，约 1.6 秒上浮淡出（不用点，docs/TASK_09_points.md §10）
   const [floats, setFloats] = useState<{ id: number; gain: number }[]>([]);
@@ -491,7 +492,7 @@ function WeeklyTimesBar({ task, weekly, viewDate }: { task: TaskDisplay; weekly:
         return (
           <li key={day.date} className="relative">
             <button type="button" disabled={!can} aria-label={`${name}${state}`} aria-pressed={day.count > 0} aria-haspopup="dialog"
-              title={can ? `${name}${state}｜点一下打勾，右键（长按）填数量` : name}
+              title={can ? `${name}${state}｜点一下记一份，右键（长按）填数量` : name}
               onClick={() => {
                 if (longPressed.current) { longPressed.current = false; return; }
                 if (day.count > 1) setEditing(day.date);
@@ -506,7 +507,7 @@ function WeeklyTimesBar({ task, weekly, viewDate }: { task: TaskDisplay; weekly:
               }}
               onPointerUp={clearPress} onPointerLeave={clearPress} onPointerCancel={clearPress}
               className={`flex h-7 w-7 select-none items-center justify-center rounded-full text-[12px] font-semibold tabular-nums transition-colors [-webkit-touch-callout:none] disabled:cursor-default [@media(pointer:coarse)]:h-8 [@media(pointer:coarse)]:w-8 ${tone} ${day.date === viewDate ? "ring-2 ring-primary/35 ring-offset-1" : ""}`}>
-              {day.count > 1 ? day.count : day.count === 1 ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : WEEKDAY_SHORT[index]}
+              {!day.count ? WEEKDAY_SHORT[index] : showCount ? day.count : <Check className="h-3.5 w-3.5" strokeWidth={3} />}
             </button>
             {editing === day.date && (
               <DayCountEditor label={`${name}做了几${progress.unit}`} initial={day.count} unit={progress.unit}

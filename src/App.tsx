@@ -44,7 +44,7 @@ import { isOccurrenceSchedule, itemSyncKey, taskShortName, taskSyncKey } from ".
 import { CelebrationLayer } from "./components/CelebrationLayer";
 import { homeworkCelebrations, markPointsDataReady, practiceCelebrations, type Celebration } from "./data/pointsService";
 import { supabase } from "./lib/supabase";
-import { isParentDevice } from "./utils/device";
+import { backfillLocked, isParentDevice } from "./utils/device";
 import { showLessonPackages } from "./utils/lessonPackages";
 import { archiveSidebarMemo, deleteSidebarMemoHistory, loadSidebarMemoState, restoreSidebarMemo, saveSidebarMemo, type MemoHistoryEntry, type SidebarMemoSetting } from "./data/appSettingsRepository";
 
@@ -116,11 +116,6 @@ export default function App() {
 
   const refresh = () => setRefreshKey((value) => value + 1);
   const celebrate = (items: Celebration[]) => { if (items.length) setCelebrations((current) => [...current, ...items.filter((item) => !current.some((existing) => existing.id === item.id))]); };
-  /**
-   * 过去日期的补记（打勾或取消）只在 Mac 上有（docs/TASK_09_points.md §7、§8）：iPad / 手机上界面里过去日期的勾选框本来就点不了，
-   * 这里再拦一道。补记不放庆祝。
-   */
-  const blockedBackfill = (date: string | undefined) => !!date && date < todayKey() && !isParentDevice();
   const notify = (text: string) => { setToast(text); setTimeout(() => setToast(""), 2600); };
   // 失败提示独立于成功提示，展示更久，不会被后续操作的成功 toast 覆盖掉
   const notifyFailure = (text: string) => { setSyncErrorToast(text); setTimeout(() => setSyncErrorToast(""), 6000); };
@@ -323,7 +318,7 @@ export default function App() {
   const changeStatus = async (task: TaskDisplay, status: TaskStatus, asOfDate?: string) => {
     const key = taskSyncKey(task);
     const today = todayKey();
-    if (blockedBackfill(asOfDate)) { refresh(); return; }
+    if (backfillLocked(asOfDate, today)) { refresh(); return; }
     const cheer = status === "done" && (asOfDate ?? today) === today;
     const wasDone = task.status === "done";
     // 本地写完立刻刷新界面（进度条、还剩几项、行的位置都跟着变）；云端上传在后台继续，
@@ -345,7 +340,7 @@ export default function App() {
     const done = !task.checklistItems?.find((item) => item.id === itemId)?.done;
     const backdated = done ? backdatedLabel(task, asOfDate) : null;
     const today = todayKey();
-    if (blockedBackfill(asOfDate)) { refresh(); return; }
+    if (backfillLocked(asOfDate, today)) { refresh(); return; }
     const cheer = done && (asOfDate ?? today) === today;
     const wasDone = task.status === "done";
     try {
@@ -370,8 +365,8 @@ export default function App() {
   const logWeeklyTime = async (task: TaskDisplay, delta: number, date: string) => {
     const key = taskSyncKey(task);
     const today = todayKey();
-    // 以前的日子补记只在 Mac 上；补记不放庆祝。当天记的：某项刚达标时庆祝
-    if (blockedBackfill(date)) { refresh(); return; }
+    // 补记不放庆祝。当天记的：某项刚达标时庆祝
+    if (backfillLocked(date, today)) { refresh(); return; }
     const cheer = delta > 0 && date === today;
     const priorLog = task.weeklyLog;
     try {

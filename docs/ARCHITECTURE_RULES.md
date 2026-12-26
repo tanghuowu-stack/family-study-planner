@@ -255,6 +255,7 @@
 | `data/__tests__/singleOccurrence.test.ts` / `singleOccurrenceCloud.test.ts` | 只改这一次（TASK_11）：旧 bug（挪过的那次勾完成跑回原日期）重现、旧的改期记录照样显示、改时间、挪日期、恢复原时间、完成只记一份、跨周统计、系列改时间 / 星期几 / 结束、顺延、撤回、拉取合并、云端整行 / 勾选只写完成列（Supabase mock） |
 | `data/__tests__/cloudPull.test.ts` | 云端拉取（2026-12-12）：表超过 1000 行时分页读完（复现 iPad 看不到 Mac 勾的小项）、服务器上限更小时靠 count 继续读、清理工具不误删读不到的行、增量只拉变动、只有小项变 / 小项被删 / 单日状态变都能拉到、往前多拉 10 分钟不漏、某张表失败记号不动、记号不跑到未来、6 小时后全量兜底（Supabase 内存表 mock，照实执行 eq/gte/in/range 和 1000 行上限）|
 | `data/__tests__/lessonPackages.test.ts` / `lessonPackagesCloud.test.ts` / `components/__tests__/lessonPackagesTab.test.tsx` | 预付课时包（TASK_12）：基本扣课、购买日前不扣、跳过不扣、取消完成退回、改期只算一次、每次扣 2 节、手动调整与撤回、旧包用完转新包、负数与续费后自动扣、开始记录前已上、软删除、删掉重建的系列照样扣、估计上完日子、两台设备合并、被盖掉的补回、上传失败提示（Supabase mock）、iPad 上不显示 |
+| `components/__tests__/dayCompletion.test.tsx` | 今日页任务、小项和每周练习补记权限，跨年与跨周边界，练习圆点的数字与勾选显示 |
 | `data/__tests__/completionSync.test.ts` | 勾选链路（§3.6）：本地写完即回调、同任务上传串行、拉取避让在途写入、并发勾选不丢勾、本机数据旧时勾选不盖掉别的设备（另一台勾的小项、改的标题、删 / 加的小项、按云端最新小项算完成、重复任务的单日状态、云端没有的任务整份传）（内存里的 Supabase mock，带闸门）|
 
 **新增功能必须配套的测试级别**：

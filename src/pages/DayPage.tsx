@@ -18,7 +18,6 @@ import { byPracticeOrder, sumWeeklyTimes, weeklyTimesProgress } from "../utils/w
 import { ParentBonusRow, PointsHeader, practiceScoreLabels, WeekSummaryBanner } from "../components/PointsPanel";
 import { loadPointsContext, settlePendingWeeks, type Celebration, type PointsContext } from "../data/pointsService";
 import { EARLY_POINTS, formatMoreToDo, gainForLog, moreToDoToday, POINTS_START_WEEK, practiceSettingsOf, REACH_BONUS } from "../utils/points";
-import { isParentDevice } from "../utils/device";
 import { loadSchoolTimetable, type SchoolTimetable } from "../data/appSettingsRepository";
 import { buildCarryList, carryItemsFor, splitCarryEdit, type CarryEntry } from "../utils/carryItems";
 import { loadCarryReminders, saveCarryReminders, type CarryReminders } from "../data/carryRepository";
@@ -183,9 +182,6 @@ export function DayPage(props: Props) {
   const moreLine = schoolAllDone && pointsOn
     ? <div className="px-3 py-3 sm:px-4"><p data-testid="more-to-do" className="flex items-center gap-2 rounded-lg bg-mint/70 px-3 py-3 text-[16px] font-bold leading-6 text-primary sm:gap-2.5 sm:px-3.5 sm:text-[17px]"><Sparkles aria-hidden className="h-5 w-5 shrink-0" strokeWidth={2.25} /><span className="min-w-0 whitespace-nowrap">{moreText ? "今天的作业做完了，快去赚积分吧！" : <>今天的作业都做完了。<span className="font-medium text-ink">{weeklyTimes.every(timesReached) ? "这周的练习也都达标了。" : "今天能做的练习也都做过了。"}</span></>}</span></p></div>
     : null;
-  // 过去日期的补记（打勾或取消）只在 Mac 上有；iPad / 手机上过去日期的勾选框点不了（§7、§8）
-  const parentDevice = isParentDevice();
-  const pastLocked = !parentDevice && props.date < todayKey();
   const dueLabelFor = (task: TaskDisplay) =>
     task.timeType === "dateRange" && task.mainCategory !== "temporary" && task.endDate && !task.rolledFromDate && task.endDate >= props.date
       ? { text: weekPlanDueLabel(task.endDate, props.date), tone: weekPlanDueTone(task.endDate, props.date) }
@@ -196,7 +192,7 @@ export function DayPage(props: Props) {
     () => move(-1),  // right swipe → prev day
   );
   // 勾选动作带上本页的查看日：过去日补勾记为那天完成（数据层保证不晚于今天）
-  const rowProps = { compact: true, viewDate: props.date, readOnly: pastLocked, onStatusChange: (task: TaskDisplay, status: TaskStatus) => props.onStatusChange(task, status, props.date), onEdit: props.onEdit, onDelete: props.onDelete, onEnd: props.onEnd, onExtend: props.onExtend, onOccurrenceCancel: props.onOccurrenceCancel, onOccurrencePostpone: props.onOccurrencePostpone, onOccurrenceRestore: props.onOccurrenceRestore, onChecklistToggle: (task: TaskDisplay, itemId: string) => props.onChecklistToggle(task, itemId, props.date), onDayNoteSave: (task: TaskDisplay, text: string) => props.onDayNoteSave(task, text, props.date), onCopy: props.onCopy };
+  const rowProps = { compact: true, viewDate: props.date, onStatusChange: (task: TaskDisplay, status: TaskStatus) => props.onStatusChange(task, status, props.date), onEdit: props.onEdit, onDelete: props.onDelete, onEnd: props.onEnd, onExtend: props.onExtend, onOccurrenceCancel: props.onOccurrenceCancel, onOccurrencePostpone: props.onOccurrencePostpone, onOccurrenceRestore: props.onOccurrenceRestore, onChecklistToggle: (task: TaskDisplay, itemId: string) => props.onChecklistToggle(task, itemId, props.date), onDayNoteSave: (task: TaskDisplay, text: string) => props.onDayNoteSave(task, text, props.date), onCopy: props.onCopy };
   const annotation = getCalendarAnnotation(props.date);
   const annotationLabels = [...annotation.solarTerms, ...annotation.festivals];
   const [dateLabel, weekdayLabel] = formatFullDate(props.date).split(" ");
@@ -205,7 +201,7 @@ export function DayPage(props: Props) {
     key={dayTaskKey(task)}
     dragHandle={dragHandle}
     dueLabel={dueLabelFor(task)}
-    weekly={task.timeType === "weeklyTimes" ? { progress: weeklyTimesProgress(task, props.date), onLog: (date, delta) => props.onWeeklyLog(task, delta, date), score: pointsOn && weeklyTimesProgress(task, props.date).weekStart === points?.summary.weekStart ? practiceScoreLabels(scoreById.get(task.id)) : undefined, pointValue: pointsOn ? practiceSettingsOf(task).points : undefined, gainFor: pointsOn ? (date, delta) => gainForLog(weeklyTimes, task.id, date, delta) : undefined, allowPast: parentDevice } : undefined}
+    weekly={task.timeType === "weeklyTimes" ? { progress: weeklyTimesProgress(task, props.date), onLog: (date, delta) => props.onWeeklyLog(task, delta, date), score: pointsOn && weeklyTimesProgress(task, props.date).weekStart === points?.summary.weekStart ? practiceScoreLabels(scoreById.get(task.id)) : undefined, pointValue: pointsOn ? practiceSettingsOf(task).points : undefined, gainFor: pointsOn ? (date, delta) => gainForLog(weeklyTimes, task.id, date, delta) : undefined } : undefined}
     task={task}
     unsynced={props.unsyncedTasks?.has(taskSyncKey(task))}
     unsyncedItemIds={props.unsyncedItems && task.checklistItems ? new Set(task.checklistItems.filter((item) => props.unsyncedItems!.has(itemSyncKey(task.id, item.id))).map((item) => item.id)) : undefined}

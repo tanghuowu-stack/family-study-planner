@@ -1,3 +1,6 @@
+import { subDays } from "date-fns";
+import { fromDateKey, toDateKey } from "./date";
+
 /**
  * 家长设备判断（docs/TASK_09_points.md §7）：家长操作只在 Mac（非触摸设备）上提供，iPad、手机上没有。
  *
@@ -9,5 +12,10 @@ export function isTouchDevice(nav: { maxTouchPoints?: number } | undefined = typ
   return (nav?.maxTouchPoints ?? 0) > 0;
 }
 
-/** 这台设备能不能做家长操作（补记过去日期、家长奖励、改练习分值、记账里的确认转账 / 期初余额 / 对账调整 / 改利率） */
+/** 这台设备能不能做家长操作（补记前天及更早日期、家长奖励、改练习分值、记账里的确认转账 / 期初余额 / 对账调整 / 改利率） */
 export const isParentDevice = () => !isTouchDevice();
+
+/** 今日页勾选与撤销共用：触屏可补昨天，Mac 可补更早。未来日期的规则由各入口单独判断。 */
+export function backfillLocked(date: string | undefined, today: string): boolean {
+  return !!date && date < today && !isParentDevice() && date < toDateKey(subDays(fromDateKey(today), 1));
+}

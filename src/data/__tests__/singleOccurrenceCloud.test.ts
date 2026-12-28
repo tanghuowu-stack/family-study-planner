@@ -52,6 +52,22 @@ async function createClass() {
 }
 
 describe("cloudRepository 只改这一次 / 恢复原时间", () => {
+  it("从这一次起保留之前的时间，没挪过的课不写单日记录", async () => {
+    const { task } = await createClass();
+    const { synced } = await cloudRepository.changeSeriesTimeFrom(task.id, WED, { date: WED, startTime: "09:30", endTime: "11:00" });
+    expect(synced).toBe(true);
+    expect(captured.upserts.tasks.at(-1)).toMatchObject({ id: task.id, start_time: "09:30", end_time: "11:00",
+      metadata: { timeHistory: [{ before: WED, startTime: "16:00", endTime: "17:30" }] } });
+    expect(occRows()).toEqual([]);
+  });
+
+  it("以挪过的那次为起点，云端也清掉该次旧时间，保留改到的日期", async () => {
+    const { task } = await createClass();
+    await taskRepository.rescheduleOccurrence(task.id, WED, { date: THU, startTime: "14:00" });
+    await cloudRepository.changeSeriesTimeFrom(task.id, WED, { date: THU, startTime: "09:30" });
+    expect(occRows().at(-1)).toMatchObject({ override_date: THU, override_start_time: null, override_end_time: null });
+  });
+
   it("只改这一次：整行上传，带改到的日期和时间", async () => {
     const { task } = await createClass();
     const { synced } = await cloudRepository.rescheduleOccurrence(task.id, WED, { date: THU, startTime: "14:00", endTime: "15:30" });

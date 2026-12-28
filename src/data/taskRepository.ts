@@ -11,7 +11,7 @@ export { scheduleOccursOn } from "../utils/recurrence";
 import { defaultSortOrder, isCourseTask, isOccurrenceSchedule, subCategoryLabel, checklistOnDay } from "../utils/taskMeta";
 import { TASK_SUBJECT_GROUPS, taskSubjectGroup } from "../utils/taskGrouping";
 import { applyWeeklyLog, isWeeklyTimes, weeklyTimesActiveIn } from "../utils/weeklyTimes";
-import { actualDateOf, endOrDefault, isRescheduled, occurrenceDoneStatus, occurrenceWriteStatus, timesOverlap, withinSeries } from "../utils/occurrenceMove";
+import { actualDateOf, endOrDefault, isRescheduled, occurrenceDoneStatus, occurrenceWriteStatus, seriesTimeFrom, seriesTimeOn, timesOverlap, withinSeries } from "../utils/occurrenceMove";
 
 const makeId = () => crypto.randomUUID();
 const isActiveTask = (task: Task) => !task.deletedAt;
@@ -166,6 +166,8 @@ function sanitizeTaskWrite(task: Task, previousStatus?: TaskStatus): Task {
   if (isOccurrenceSchedule(clean)) {
     if (!["todo", "cancelled"].includes(clean.status)) clean.status = previousStatus && ["todo", "cancelled"].includes(previousStatus) ? previousStatus : "todo";
     clean.completedAt = undefined;
+  } else {
+    delete clean.timeHistory;
   }
   // 每周几次：完成情况按周看 weeklyLog，本体不记"整体完成"（否则做完一周就永远显示完成）
   if (isWeeklyTimes(clean)) {
@@ -270,15 +272,15 @@ async function stampOccurrenceChecklist(taskId: string, day: string, done: boole
  * originalStartTime 留着显示“原 16:00”。小项按原定日期那一次记（勾选写在同一行上）。纯展示，不写库（R3）。
  */
 function rescheduledDisplay(task: Task, row: TaskOccurrenceStatus): TaskDisplay {
-  const originalStartTime = task.startTime ?? task.time;
+  const { startTime: originalStartTime, endTime: originalEndTime } = seriesTimeOn(task, row.occurrenceDate);
   const startTime = row.overrideStartTime ?? originalStartTime;
-  const endTime = row.overrideStartTime ? row.overrideEndTime : task.endTime;
+  const endTime = row.overrideStartTime ? row.overrideEndTime : originalEndTime;
   return {
     ...task, startTime, time: startTime, endTime,
     checklistItems: checklistOnDay(task.checklistItems, row.occurrenceDate),
     status: occurrenceDoneStatus(row.status) as TaskStatus,
     occurrenceDate: row.occurrenceDate, occurrenceStatus: row.status, overrideDate: actualDateOf(row), overrideNote: row.overrideNote,
-    rescheduled: true, originalStartTime, originalEndTime: task.endTime,
+    rescheduled: true, originalStartTime, originalEndTime,
   };
 }
 
@@ -435,7 +437,11 @@ export const taskRepository = {
     }
 
     const unique = new Map<string, TaskDisplay>();
-    result.forEach((task) => unique.set(`${task.id}:${task.occurrenceDate ?? task.date ?? date}`, task));
+    result.forEach((task) => {
+      const shown = task.timeHistory?.length && task.occurrenceDate && !task.rescheduled
+        ? { ...task, ...seriesTimeOn(task, task.occurrenceDate) } : task;
+      unique.set(`${task.id}:${task.occurrenceDate ?? task.date ?? date}`, shown);
+    });
     return [...unique.values()].filter((task) => task.status === "done" || !paused(task, date)).sort(taskSort);
   },
 
@@ -450,7 +456,7 @@ export const taskRepository = {
       if (!isRescheduled(row) || actualDateOf(row) === date) return [];
       const task = tasks.get(row.taskId);
       if (!task || task.mainCategory === "readingPlan" || !task.childVisible || !isOccurrenceSchedule(task) || !scheduleOccursOn(task, date)) return [];
-      return [{ task, occurrenceDate: date, toDate: actualDateOf(row), toStartTime: row.overrideStartTime ?? task.startTime ?? task.time }];
+      return [{ task, occurrenceDate: date, toDate: actualDateOf(row), toStartTime: row.overrideStartTime ?? seriesTimeOn(task, date).startTime }];
     }).sort((a, b) => taskSort(a.task, b.task));
   },
 
@@ -546,6 +552,9 @@ export const taskRepository = {
     if (!existing) throw new Error("找不到要更新的任务");
     const now = new Date().toISOString();
     const merged = { ...existing, ...changes, id, updatedAt: now };
+    // 整个系列只有在改了时间时才统一历史。改备注、续期等保留库里的分段。
+    merged.timeHistory = merged.startTime !== existing.startTime || merged.endTime !== existing.endTime
+      ? undefined : existing.timeHistory;
     // R1 一致性：status 变化时联动 completedAt——变 done 补齐、从 done 退出清除，
     // 否则表单改状态会产出 done 无 completedAt / todo 带残留 completedAt 的脏数据
     if (changes.status && changes.status !== existing.status) {
@@ -679,6 +688,7 @@ export const taskRepository = {
     const now = new Date().toISOString();
     const copy: Task = sanitizeTaskWrite({
       ...source, id: makeId(), timeType: "singleDate", schedulePattern: "singleDate", date,
+      ...seriesTimeOn(source, date),
       startDate: undefined, endDate: undefined, weekStart: undefined, month: undefined, recurrence: undefined,
       specificDates: undefined, rangeWeekdays: undefined, assignmentWindow: undefined, weeklyQuota: undefined,
       parentTaskId: undefined, allocationWeekStart: undefined, sessionIndex: undefined, status: "todo",
@@ -1056,6 +1066,36 @@ export const taskRepository = {
     return { synced: true };
   },
 
+  /** 同一个系列只改变时间，排期、课时包关联、单日完成和跳过记录都沿用。 */
+  async changeSeriesTimeFrom(taskId: string, occurrenceDate: string, change: { date: string; startTime?: string; endTime?: string }) {
+    const { startTime, endTime } = change;
+    const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (!startTime || !validTime.test(startTime)) throw new Error("请填写开始时间");
+    if (endTime && (!validTime.test(endTime) || endTime <= startTime)) throw new Error("结束时间要晚于开始时间");
+    return db.transaction("rw", db.tasks, db.taskOccurrenceStatuses, db.activityLogs, async () => {
+      const task = await db.tasks.get(taskId);
+      if (!task || task.deletedAt || task.status === "cancelled" || !isOccurrenceSchedule(task)) throw new Error("找不到这项重复安排");
+      const id = `${taskId}:${occurrenceDate}`;
+      const row = await db.taskOccurrenceStatuses.get(id);
+      const moved = isRescheduled(row);
+      if (row?.status === "cancelled" || (moved ? !withinSeries(task, occurrenceDate) : !scheduleOccursOn(task, occurrenceDate))
+        || change.date !== (row?.overrideDate ?? occurrenceDate)) throw new Error("这次安排已变动，请重新打开后再修改");
+      const now = new Date().toISOString();
+      const times = seriesTimeFrom(task, occurrenceDate, startTime, endTime);
+      await db.tasks.update(taskId, { ...times, updatedAt: now });
+      await writeLog("edit", "task", { entityId: taskId, entityTitle: task.title, beforeSnapshot: task, afterSnapshot: { ...task, ...times, updatedAt: now } });
+      // 起点本身曾经单独改过：保留挪后的日期，清掉旧的单次时间，以后跟随系列。
+      if (moved && row) {
+        const sameDay = change.date === occurrenceDate;
+        const after = { ...row, overrideStartTime: undefined, overrideEndTime: undefined,
+          overrideDate: sameDay ? undefined : change.date, status: sameDay ? occurrenceDoneStatus(row.status) : row.status, updatedAt: now };
+        await db.taskOccurrenceStatuses.put(after);
+        await writeLog("restoreOccurrence", "taskOccurrence", { entityId: id, entityTitle: task.title, beforeSnapshot: row, afterSnapshot: after });
+      }
+      return { synced: true, occurrenceChanged: moved };
+    });
+  },
+
   /**
    * 只改这一次（TASK_11）：把原定 occurrenceDate 的这一次改到 change.date 的 startTime–endTime，其他日子不变。
    * 写在这一次自己的单日记录上（不另建任务）：已完成的保持完成，没做完（含跳过过的）记 postponed。
@@ -1068,8 +1108,8 @@ export const taskRepository = {
     const startTime = change.startTime || undefined;
     const endTime = startTime ? change.endTime || undefined : undefined;
     if (startTime && endTime && endTime <= startTime) throw new Error("结束时间要晚于开始时间");
-    const seriesStart = task.startTime ?? task.time;
-    if (change.date === occurrenceDate && (startTime ?? "") === (seriesStart ?? "") && (endTime ?? "") === (startTime ? task.endTime ?? "" : "")) {
+    const { startTime: seriesStart, endTime: seriesEnd } = seriesTimeOn(task, occurrenceDate);
+    if (change.date === occurrenceDate && (startTime ?? "") === (seriesStart ?? "") && (endTime ?? "") === (startTime ? seriesEnd ?? "" : "")) {
       return this.restoreOccurrence(taskId, occurrenceDate);
     }
     const id = `${taskId}:${occurrenceDate}`;

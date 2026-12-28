@@ -47,6 +47,7 @@ function fullTask(): Task {
     note: "测试备注",
     startTime: "09:30",
     endTime: "10:15",
+    timeHistory: [{ before: "2026-07-15", startTime: "10:00", endTime: "10:45" }],
     estimatedMinutes: 45,
     actualMinutes: 38,
     location: "书房",
@@ -90,6 +91,7 @@ const FIELD_PAIRS: [keyof Task, unknown][] = (() => {
     ["enableStreak", t.enableStreak], ["streakStartDate", t.streakStartDate], ["pauseDuringTravel", t.pauseDuringTravel],
     ["habitKey", t.habitKey], ["dayNotes", t.dayNotes], ["weeklyLog", t.weeklyLog],
     ["practicePoints", t.practicePoints], ["practiceExtraScores", t.practiceExtraScores],
+    ["timeHistory", t.timeHistory],
     ["completedAt", t.completedAt], ["deletedAt", t.deletedAt], ["deletedByDevice", t.deletedByDevice],
     ["deletedByActor", t.deletedByActor], ["createdAt", t.createdAt], ["updatedAt", t.updatedAt],
   ];
@@ -118,6 +120,7 @@ describe("cloudUpload.buildMetadata / rowToTask 往返", () => {
   it.each([
     ["habitKey", task.habitKey], ["dayNotes", task.dayNotes], ["weeklyLog", task.weeklyLog], ["pauseDuringTravel", task.pauseDuringTravel],
     ["practicePoints", task.practicePoints], ["practiceExtraScores", task.practiceExtraScores],
+    ["timeHistory", task.timeHistory],
   ] as [keyof Task, unknown][])("metadata 字段 %s 经维护面板上传后能读回", (field, expected) => {
     expect(roundTripped[field]).toEqual(expected);
   });

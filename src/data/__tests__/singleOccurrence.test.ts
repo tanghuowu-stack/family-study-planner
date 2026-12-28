@@ -91,6 +91,67 @@ describe("旧数据：以前“这一次改到别的日子”的记录合并后�
   });
 });
 
+describe("从这一次起改时间", () => {
+  const change = (id: string, date: string, startTime = "09:30") =>
+    taskRepository.changeSeriesTimeFrom(id, date, { date, startTime, endTime: followEndTime(startTime, "10:00", "11:30") });
+
+  it("保留过去的时间和完成记录，同一系列从选中的课起生效，月历、冲突和节数一致", async () => {
+    const { task } = await createClass({ startTime: "10:00", endTime: "11:30" });
+    await taskRepository.setOccurrence(task.id, WED, "done");
+    const before = await row(task.id);
+    await change(task.id, NEXT_WED);
+    expect((await onDay(WED, task.id))[0]).toMatchObject({ startTime: "10:00", time: "10:00", endTime: "11:30", status: "done" });
+    for (const date of [NEXT_WED, "2026-12-09", "2028-01-05"]) {
+      expect(await onDay(date, task.id)).toMatchObject([{ startTime: "09:30", endTime: "11:00", id: task.id }]);
+    }
+    expect((await taskRepository.getTasksForDate(WED, { forCalendar: true }))[0].startTime).toBe("10:00");
+    expect((await taskRepository.getTasksForDate(NEXT_WED, { forCalendar: true }))[0].startTime).toBe("09:30");
+    expect(await taskRepository.findOccurrenceConflicts("other", NEXT_WED, NEXT_WED, "09:30", "09:45")).toHaveLength(1);
+    expect(await classCount(WED, NEXT_WED)).toBe(2);
+    expect(await db.tasks.count()).toBe(1);
+    expect(await db.taskOccurrenceStatuses.toArray()).toEqual([before]);
+    await undoActivityLog(await logOf("edit"));
+    expect((await onDay(NEXT_WED, task.id))[0].startTime).toBe("10:00");
+  });
+
+  it("指定日期多次调整，往前改时替换后面的时间，编辑备注、改整个系列和复制互不混淆", async () => {
+    const { task } = await createClass({ schedulePattern: "specificDates", recurrence: undefined, specificDates: [WED, THU, FRI, NEXT_MON] });
+    const times = () => Promise.all(task.specificDates!.map(async (date) => (await onDay(date, task.id))[0].startTime));
+    await change(task.id, THU);
+    await change(task.id, NEXT_MON, "12:00");
+    await taskRepository.update(task.id, { note: "带书" });
+    expect(await times()).toEqual(["16:00", "09:30", "09:30", "12:00"]);
+    await change(task.id, FRI, "08:00");
+    expect(await times()).toEqual(["16:00", "09:30", "08:00", "08:00"]);
+    expect((await taskRepository.copyToDate(task.id, NEXT_WED)).timeHistory).toBeUndefined();
+    await taskRepository.update(task.id, { startTime: "07:00" });
+    expect(await times()).toEqual(["07:00", "07:00", "07:00", "07:00"]);
+  });
+
+  it("跳过和单独改过的以后仍保留，恢复时取那天的系列时间", async () => {
+    const { task } = await createClass();
+    await taskRepository.setOccurrence(task.id, "2026-12-09", "cancelled");
+    await taskRepository.rescheduleOccurrence(task.id, NEXT_WED, { date: NEXT_WED, startTime: "14:00" });
+    await change(task.id, WED);
+    expect(await onDay("2026-12-09", task.id)).toEqual([]);
+    expect((await onDay(NEXT_WED, task.id))[0]).toMatchObject({ startTime: "14:00", originalStartTime: "09:30" });
+    await taskRepository.rescheduleOccurrence(task.id, NEXT_WED, { date: NEXT_WED, startTime: "09:30", endTime: "11:00" });
+    expect((await onDay(NEXT_WED, task.id))[0].rescheduled).toBeUndefined();
+    await taskRepository.rescheduleOccurrence(task.id, "2026-11-18", { date: "2026-11-18", startTime: "09:30", endTime: "11:00" });
+    expect((await onDay("2026-11-18", task.id))[0]).toMatchObject({ startTime: "09:30", originalStartTime: "16:00" });
+  });
+
+  it("从已挪过的课开始时，保留这次的日期、说明和完成状态", async () => {
+    const { task } = await createClass();
+    await taskRepository.rescheduleOccurrence(task.id, WED, { date: THU, startTime: "12:00", note: "调课" });
+    await taskRepository.setOccurrence(task.id, WED, "done");
+    await taskRepository.changeSeriesTimeFrom(task.id, WED, { date: THU, startTime: "09:30" });
+    expect(await onDay(WED, task.id)).toEqual([]);
+    expect(await onDay(THU, task.id)).toMatchObject([{ startTime: "09:30", status: "done", overrideNote: "调课" }]);
+    expect((await onDay(NEXT_WED, task.id))[0].startTime).toBe("09:30");
+  });
+});
+
 describe("只改这一次：改时间", () => {
   it("同一天 16:00 改 14:00：这一天只出现一次、在 14:00，结束时间是传入的，带着原时间；别的周不变", async () => {
     const { task } = await createClass();

@@ -16,8 +16,9 @@ const dayLabel = (date: string) => format(fromDateKey(date), "M月d日 EEE", { l
  * 和别的安排、学校作息时间重叠只提示（按钮变成“仍然保存”），不拦着。改过的那一次可以“恢复原时间”。
  * 只在 Mac（家长设备）上打开。
  */
-export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, onClose }: {
+export function OccurrenceEditDialog({ task, future = false, onSave, onRestore, checkConflicts, onClose }: {
   task: TaskDisplay;
+  future?: boolean;
   onSave: (change: OccurrenceChange) => Promise<void>;
   onRestore?: () => Promise<void>;
   checkConflicts: (change: OccurrenceChange) => Promise<string[]>;
@@ -45,6 +46,7 @@ export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, 
   const change = (): OccurrenceChange => ({ date, startTime: startTime || undefined, endTime: startTime ? endTime || undefined : undefined, note: note.trim() || undefined });
   const save = async () => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError("请选一个日期");
+    if (future && !startTime) return setError("请填写开始时间");
     if (startTime && endTime && endTime <= startTime) return setError("结束时间要晚于开始时间");
     setSaving(true);
     setError("");
@@ -72,8 +74,11 @@ export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, 
   const seriesTime = seriesStart ? `${seriesStart}${seriesEnd ? `–${seriesEnd}` : ""}` : "";
 
   return (
-    <Sheet title={`只改这一次 · ${taskShortName(task)}`} description={`原定 ${dayLabel(occurrenceDate)}${seriesTime ? ` ${seriesTime}` : ""}，其他日子不变。`} onClose={onClose}>
-      <div className="grid grid-cols-3 gap-2">
+    <Sheet title={`${future ? "从这一次起改时间" : "只改这一次"} · ${taskShortName(task)}`}
+      description={future
+        ? `从${dayLabel(occurrenceDate)}${date !== occurrenceDate ? `（已挪到${dayLabel(date)}）` : ""}这次起生效。之前的时间和以后单独调过的安排都保留。`
+        : `原定 ${dayLabel(occurrenceDate)}${seriesTime ? ` ${seriesTime}` : ""}，其他日子不变。`} onClose={onClose}>
+      {!future && <><div className="grid grid-cols-3 gap-2">
         {choices.map((choice) => (
           <button key={choice.label} type="button" onClick={() => edited(setDate)(choice.date)} className={chip(date === choice.date)}>
             <span className="block leading-5">{choice.label}</span>
@@ -83,7 +88,7 @@ export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, 
       </div>
       <label className="mt-3 block text-[13px] font-semibold text-muted">日期
         <input type="date" value={date} onChange={(event) => edited(setDate)(event.target.value)} className={input} />
-      </label>
+      </label></>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <label className="block text-[13px] font-semibold text-muted">开始
           <input type="time" value={startTime} onChange={(event) => changeStart(event.target.value)} className={input} />
@@ -92,9 +97,10 @@ export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, 
           <input type="time" value={endTime} disabled={!startTime} onChange={(event) => { setEndTouched(true); edited(setEndTime)(event.target.value); }} className={`${input} disabled:opacity-50`} />
         </label>
       </div>
-      <label className="mt-3 block text-[13px] font-semibold text-muted">说明（可选）
+      {!future && <label className="mt-3 block text-[13px] font-semibold text-muted">说明（可选）
         <input value={note} onChange={(event) => edited(setNote)(event.target.value)} placeholder="例如：老师调课" className={input} />
-      </label>
+      </label>}
+      {future && <p className="mt-3 text-[13px] text-muted">上课日期不变。保存时只检查本次的时间冲突。</p>}
       {warnings && (
         <div role="alert" className="mt-3 rounded-lg bg-amber-50 px-3 py-2.5 text-[13px] leading-5 text-amber-800">
           <p className="font-semibold">时间有重叠：</p>
@@ -103,10 +109,10 @@ export function OccurrenceEditDialog({ task, onSave, onRestore, checkConflicts, 
       )}
       {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
       <div className="mt-5 flex gap-2">
-        {onRestore && task.rescheduled
+        {!future && onRestore && task.rescheduled
           ? <button type="button" onClick={restore} disabled={saving} className="min-h-11 flex-1 rounded-lg border border-ink/10 bg-white text-sm font-semibold text-primary disabled:opacity-50">恢复原时间</button>
           : <button type="button" onClick={onClose} className="min-h-11 flex-1 rounded-lg border border-ink/10 bg-white text-sm text-muted">取消</button>}
-        <button type="button" onClick={save} disabled={saving} className="min-h-11 flex-[2] rounded-lg bg-primary text-sm font-semibold text-white disabled:opacity-50">{saving ? "保存中…" : warnings ? "仍然保存" : "保存这一次"}</button>
+        <button type="button" onClick={save} disabled={saving} className="min-h-11 flex-[2] rounded-lg bg-primary text-sm font-semibold text-white disabled:opacity-50">{saving ? "保存中…" : warnings ? "仍然保存" : future ? "保存本次及以后" : "保存这一次"}</button>
       </div>
     </Sheet>
   );

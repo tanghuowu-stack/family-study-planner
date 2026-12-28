@@ -137,6 +137,8 @@ export interface Task {
   time?: string;
   startTime?: string;
   endTime?: string;
+  /** 按截止日期升序。before 当天起用下一段时间，最后一段用本体的 startTime / endTime。 */
+  timeHistory?: { before: string; startTime?: string; endTime?: string }[];
   estimatedMinutes?: number;
   actualMinutes?: number;
   location?: string;

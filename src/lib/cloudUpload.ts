@@ -119,6 +119,7 @@ export function buildMetadata(task: Task): Record<string, unknown> | null {
   if (task.weeklyLog !== undefined && Object.keys(task.weeklyLog).length > 0) meta.weeklyLog = task.weeklyLog;
   if (task.practicePoints !== undefined) meta.practicePoints = task.practicePoints;
   if (task.practiceExtraScores !== undefined) meta.practiceExtraScores = task.practiceExtraScores;
+  if (task.timeHistory?.length) meta.timeHistory = task.timeHistory;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 

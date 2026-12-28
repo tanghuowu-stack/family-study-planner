@@ -12,6 +12,27 @@ import { getWeekStartKey, toDateKey } from "./date";
  */
 type Row = Pick<TaskOccurrenceStatus, "occurrenceDate" | "status" | "overrideDate" | "overrideStartTime">;
 
+type SeriesTime = Pick<Task, "time" | "startTime" | "endTime" | "timeHistory">;
+
+/** 按原排期日取系列时间，再叠加这一课单独改过的时间。 */
+export function seriesTimeOn(task: SeriesTime, date: string) {
+  const prior = task.timeHistory?.find((entry) => date < entry.before);
+  const startTime = prior ? prior.startTime : task.startTime ?? task.time;
+  return { startTime, time: startTime, endTime: prior ? prior.endTime : task.endTime };
+}
+
+/** 保留分界日前的全部时段。重复编辑同一分界日时沿用原来的历史，向前改则取代后续时段。 */
+export function seriesTimeFrom(task: SeriesTime, date: string, startTime: string, endTime?: string): SeriesTime {
+  const history = (task.timeHistory ?? []).filter((entry) => entry.before < date);
+  const previous = task.timeHistory?.find((entry) => date <= entry.before);
+  const oldStart = previous ? previous.startTime : task.startTime ?? task.time;
+  const oldEnd = previous ? previous.endTime : task.endTime;
+  if (oldStart !== startTime || oldEnd !== endTime) {
+    history.push({ before: date, startTime: oldStart, endTime: oldEnd });
+  }
+  return { startTime, time: startTime, endTime, timeHistory: history.length ? history : undefined };
+}
+
 /**
  * 这一次改过日期或时间。跳过的（cancelled）不算：跳过 = 这一次不上，哪里都不显示。
  * 旧数据：status=postponed（以前的“这一次改到别的日子”）算；以前挪过又勾了完成的（status 变成 done、

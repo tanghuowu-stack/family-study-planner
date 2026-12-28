@@ -89,7 +89,7 @@ export default function App() {
   const [extendTarget, setExtendTarget] = useState<Task | null>(null);
   // 选日期弹窗（复制到日期 / 这一次改到别的日子），替代浏览器自带的手输日期框
   const [editChoice, setEditChoice] = useState<TaskDisplay | null>(null);
-  const [occurrenceEdit, setOccurrenceEdit] = useState<TaskDisplay | null>(null);
+  const [occurrenceEdit, setOccurrenceEdit] = useState<{ task: TaskDisplay; future: boolean } | null>(null);
   const parentDevice = isParentDevice();
   const [datePick, setDatePick] = useState<{ title: string; description?: string; initialDate: string; choices: DateChoice[]; note?: { label: string; initial?: string; placeholder?: string }; confirmText: string; onConfirm: (date: string, note: string) => Promise<void> } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -393,7 +393,7 @@ export default function App() {
   // 编辑以库里的任务本体为基准：今日页传来的是按天展示的快照（小项勾选按那一天回放、状态按单日覆盖），
   // 直接拿它做草稿保存，会把展示值写回库里（比如重复任务别的日子勾过的小项被清掉）
   const openSeriesEdit = async (task: Task) => { const fresh = await taskRepository.getTask(task.id); setForm({ open: true, task: fresh ?? task }); };
-  // 重复任务在某一天上点“编辑”：Mac 上先问“只改这一次 / 以后都改”（TASK_11）；iPad 上照旧直接改整个任务
+  // Mac 上从具体的一次进入时先选修改范围（TASK_11）。
   const editTask = async (task: TaskDisplay) => {
     if (isOccurrenceSchedule(task) && task.occurrenceDate && isParentDevice()) { setEditChoice(task); return; }
     await openSeriesEdit(task);
@@ -429,7 +429,7 @@ export default function App() {
   };
   const cancelOccurrence = async (task: TaskDisplay) => { if (!task.occurrenceDate || !confirm("这一次跳过吗？只影响这一天，以后照常安排。")) return; await repo().setOccurrence(task.id, task.occurrenceDate, "cancelled"); refresh(); notify("这一次已跳过"); };
   // 只改这一次（TASK_11，以前的“这一次改到别的日子”并进来了）：只在 Mac 上有
-  const postponeOccurrence = (task: TaskDisplay) => { if (task.occurrenceDate) setOccurrenceEdit(task); };
+  const postponeOccurrence = (task: TaskDisplay) => { if (task.occurrenceDate) setOccurrenceEdit({ task, future: false }); };
   const occurrenceConflicts = async (task: TaskDisplay, change: OccurrenceChange) => {
     if (!change.startTime || !task.occurrenceDate) return [];
     const others = await taskRepository.findOccurrenceConflicts(task.id, task.occurrenceDate, change.date, change.startTime, change.endTime);
@@ -438,7 +438,14 @@ export default function App() {
     if (isSchoolDay(change.date, getCalendarAnnotation(change.date).holidayStatus) && timesOverlap(change.startTime, end, SCHOOL_HOURS.start, SCHOOL_HOURS.end)) lines.unshift(`学校上课时间 ${SCHOOL_HOURS.start.replace(/^0/, "")}–${SCHOOL_HOURS.end}`);
     return lines;
   };
-  const saveOccurrence = async (task: TaskDisplay, change: OccurrenceChange) => {
+  const saveOccurrence = async ({ task, future }: NonNullable<typeof occurrenceEdit>, change: OccurrenceChange) => {
+    if (future) {
+      const { synced } = await repo().changeSeriesTimeFrom(task.id, task.occurrenceDate!, change);
+      refresh();
+      if (synced) notify(`从这一次起改到 ${change.startTime}`);
+      else notifyFailure("⚠️ 已保存到本地，未同步云端，请检查网络");
+      return;
+    }
     const { synced } = await repo().rescheduleOccurrence(task.id, task.occurrenceDate!, change);
     refresh();
     if (synced) notify(change.date === task.occurrenceDate ? `这一次改到 ${change.startTime ?? ""}`.trim() : `这一次${movedAwayLabel(change.date, change.startTime).replace("已挪到", "改到")}`);
@@ -486,20 +493,24 @@ export default function App() {
     {editChoice && (
       <Sheet title={`编辑 · ${taskShortName(editChoice)}`} onClose={() => setEditChoice(null)}>
         <div className="grid gap-2">
-          <button type="button" onClick={() => { setOccurrenceEdit(editChoice); setEditChoice(null); }} className="min-h-14 rounded-lg bg-primary px-4 py-2.5 text-left text-white">
+          <button type="button" onClick={() => { setOccurrenceEdit({ task: editChoice, future: false }); setEditChoice(null); }} className="min-h-14 rounded-lg bg-primary px-4 py-2.5 text-left text-white">
             <span className="block text-sm font-semibold">只改这一次</span>
             <span className="block text-[13px] text-white/80">只改 {Number(editChoice.occurrenceDate!.slice(5, 7))}/{Number(editChoice.occurrenceDate!.slice(8, 10))} 这一次的日期和时间</span>
           </button>
+          <button type="button" onClick={() => { setOccurrenceEdit({ task: editChoice, future: true }); setEditChoice(null); }} className="min-h-14 rounded-lg border border-primary/30 bg-mint/40 px-4 py-2.5 text-left text-ink hover:bg-mint">
+            <span className="block text-sm font-semibold">从这一次起改时间</span>
+            <span className="block text-[13px] text-muted">这次和以后的时间一起改，之前的时间保留</span>
+          </button>
           <button type="button" onClick={() => { const task = editChoice; setEditChoice(null); void openSeriesEdit(task); }} className="min-h-14 rounded-lg border border-ink/10 bg-white px-4 py-2.5 text-left text-ink hover:bg-mint/40">
-            <span className="block text-sm font-semibold">以后都改</span>
-            <span className="block text-[13px] text-muted">改整个重复任务，单独改过的那几次不变</span>
+            <span className="block text-sm font-semibold">修改整个系列</span>
+            <span className="block text-[13px] text-muted">包括以前的安排，单独改过的那几次不变</span>
           </button>
         </div>
       </Sheet>
     )}
-    {occurrenceEdit && <OccurrenceEditDialog task={occurrenceEdit} onClose={() => setOccurrenceEdit(null)}
-      onSave={(change) => saveOccurrence(occurrenceEdit, change)} onRestore={() => restoreOccurrence(occurrenceEdit)}
-      checkConflicts={(change) => occurrenceConflicts(occurrenceEdit, change)} />}
+    {occurrenceEdit && <OccurrenceEditDialog task={occurrenceEdit.task} future={occurrenceEdit.future} onClose={() => setOccurrenceEdit(null)}
+      onSave={(change) => saveOccurrence(occurrenceEdit, change)} onRestore={() => restoreOccurrence(occurrenceEdit.task)}
+      checkConflicts={(change) => occurrenceConflicts(occurrenceEdit.task, change)} />}
     <CelebrationLayer queue={celebrations} onDismiss={() => setCelebrations((current) => current.slice(1))} />
     {toast && <div className="toast-safe fixed bottom-24 left-1/2 z-[70] -translate-x-1/2 rounded-lg bg-ink px-5 py-2.5 text-sm text-white shadow-xl desk:bottom-8 desk:ml-[7.5rem]">{toast}</div>}
     {syncErrorToast && <div className="toast-safe-above fixed bottom-[8.5rem] left-1/2 z-[71] -translate-x-1/2 rounded-lg bg-sun px-5 py-2.5 text-sm font-medium text-ink shadow-xl desk:bottom-24 desk:ml-[7.5rem]">{syncErrorToast}</div>}

@@ -340,6 +340,7 @@ function buildMetadata(task: Task): Record<string, unknown> | null {
   if (task.weeklyLog !== undefined && Object.keys(task.weeklyLog).length > 0) meta.weeklyLog = task.weeklyLog;
   if (task.practicePoints !== undefined) meta.practicePoints = task.practicePoints;
   if (task.practiceExtraScores !== undefined) meta.practiceExtraScores = task.practiceExtraScores;
+  if (task.timeHistory?.length) meta.timeHistory = task.timeHistory;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
@@ -1118,6 +1119,45 @@ export const cloudRepository = {
       }
     }
     return { synced };
+  },
+
+  async changeSeriesTimeFrom(taskId: string, occurrenceDate: string, change: { date: string; startTime?: string; endTime?: string }) {
+    const familyId = _familyId;
+    const result = await taskRepository.changeSeriesTimeFrom(taskId, occurrenceDate, change);
+    if (!familyId || !supabase) return result;
+    const client = supabase;
+    const synced = await enqueueCompletionSync(taskId, completionGuardKeys(taskId, occurrenceDate), async () => {
+      try {
+        const task = await db.tasks.get(taskId);
+        if (!task) throw new Error("找不到要调时的任务");
+        // 已有课程只写时间和分段记录，不上传小项或覆盖完成状态。
+        await withRetry(async () => {
+          // metadata 也存单日笔记等。只替换时间段，读写之间被其他设备改过就重新合并。
+          const { data: rows, error: readError } = await client.from("tasks").select("metadata,updated_at")
+            .eq("id", taskId).eq("family_id", familyId).limit(1);
+          if (readError) throw readError;
+          const current = rows?.[0];
+          if (!current) return upsertTask(task, familyId);
+          const metadata = { ...current.metadata };
+          if (task.timeHistory?.length) metadata.timeHistory = task.timeHistory;
+          else delete metadata.timeHistory;
+          const { data, error } = await client.from("tasks")
+            .update({ start_time: task.startTime ?? null, end_time: task.endTime ?? null, metadata })
+            .eq("id", taskId).eq("family_id", familyId).eq("updated_at", current.updated_at).select("id");
+          if (error) throw error;
+          if (!data?.length) throw new Error("课程已在其他设备更新，请重试");
+        });
+        if (result.occurrenceChanged) {
+          const row = await db.taskOccurrenceStatuses.get(`${taskId}:${occurrenceDate}`);
+          if (row) await withRetry(() => upsertOccurrence(row, familyId, "full"));
+        }
+        return true;
+      } catch (error) {
+        notifySyncError("上课时间同步失败", error);
+        return false;
+      }
+    });
+    return { ...result, synced };
   },
 
   /**

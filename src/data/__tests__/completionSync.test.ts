@@ -115,6 +115,23 @@ beforeEach(async () => {
   cloudRepository.setFamilyId(FAMILY);
 });
 
+it("从这一次起改时间：保留另一台设备刚写的单日备注和小项", async () => {
+  const { task } = await taskRepository.create(baseDraft({
+    mainCategory: "extraHomework", subCategory: "math", extraContentType: "class", title: "奥数课",
+    timeType: "recurring", schedulePattern: "specificDates", specificDates: ["2026-11-06", DATE, "2026-11-20"],
+    startTime: "10:00", endTime: "11:30",
+  }));
+  putCloudTask({ ...task, dayNotes: { [DATE]: "课堂笔记" }, checklistItems: [{ id: "new", title: "带书", done: true, sortOrder: 0 }] });
+  const { synced } = await cloudRepository.changeSeriesTimeFrom(task.id, DATE, { date: DATE, startTime: "09:30", endTime: "11:00" });
+  expect(synced).toBe(true);
+  expect(ctl.cloud.tasks[0]).toMatchObject({
+    start_time: "09:30", end_time: "11:00",
+    metadata: { dayNotes: { [DATE]: "课堂笔记" }, timeHistory: [{ before: DATE, startTime: "10:00", endTime: "11:30" }] },
+  });
+  expect(ctl.cloud.task_checklist_items).toMatchObject([{ title: "带书", done: true }]);
+  expect(ctl.upserts).toEqual([]);
+});
+
 describe("本地写完立刻回调，不等云端", () => {
   it("1. 勾小项：回调触发时本地已落库，而云端上传还卡着、方法尚未返回", async () => {
     const { task } = await taskRepository.create(baseDraft());

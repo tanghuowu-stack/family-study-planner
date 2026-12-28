@@ -6,7 +6,6 @@ import { SidebarMemo } from "./components/SidebarMemo";
 import { ExtendRecurringDialog } from "./components/ExtendRecurringDialog";
 import { DatePickDialog, quickDatesFrom, type DateChoice } from "./components/DatePickDialog";
 import { OccurrenceEditDialog, type OccurrenceChange } from "./components/OccurrenceEditDialog";
-import { Sheet } from "./components/Sheet";
 import { getCalendarAnnotation } from "./data/calendarAnnotations";
 import { SCHOOL_HOURS, endOrDefault, isSchoolDay, movedAwayLabel, timesOverlap } from "./utils/occurrenceMove";
 import { getRepository, isCloudMode, setCloudMode } from "./data/repositoryProvider";
@@ -88,7 +87,6 @@ export default function App() {
   const [form, setForm] = useState<{ open: boolean; task?: Task; carry?: Partial<TaskDraft>; justAdded?: string[]; round?: number }>({ open: false });
   const [extendTarget, setExtendTarget] = useState<Task | null>(null);
   // 选日期弹窗（复制到日期 / 这一次改到别的日子），替代浏览器自带的手输日期框
-  const [editChoice, setEditChoice] = useState<TaskDisplay | null>(null);
   const [occurrenceEdit, setOccurrenceEdit] = useState<{ task: TaskDisplay; future: boolean } | null>(null);
   const parentDevice = isParentDevice();
   const [datePick, setDatePick] = useState<{ title: string; description?: string; initialDate: string; choices: DateChoice[]; note?: { label: string; initial?: string; placeholder?: string }; confirmText: string; onConfirm: (date: string, note: string) => Promise<void> } | null>(null);
@@ -392,12 +390,7 @@ export default function App() {
   };
   // 编辑以库里的任务本体为基准：今日页传来的是按天展示的快照（小项勾选按那一天回放、状态按单日覆盖），
   // 直接拿它做草稿保存，会把展示值写回库里（比如重复任务别的日子勾过的小项被清掉）
-  const openSeriesEdit = async (task: Task) => { const fresh = await taskRepository.getTask(task.id); setForm({ open: true, task: fresh ?? task }); };
-  // Mac 上从具体的一次进入时先选修改范围（TASK_11）。
-  const editTask = async (task: TaskDisplay) => {
-    if (isOccurrenceSchedule(task) && task.occurrenceDate && isParentDevice()) { setEditChoice(task); return; }
-    await openSeriesEdit(task);
-  };
+  const editTask = async (task: Task) => { const fresh = await taskRepository.getTask(task.id); setForm({ open: true, task: fresh ?? task }); };
   const copyTask = (task: Task) => {
     const taskDate = task.date ?? task.startDate ?? selectedDate;
     const today = todayKey();
@@ -428,8 +421,9 @@ export default function App() {
     else notifyFailure("⚠️ 已保存到本地，未同步云端，请检查网络");
   };
   const cancelOccurrence = async (task: TaskDisplay) => { if (!task.occurrenceDate || !confirm("这一次跳过吗？只影响这一天，以后照常安排。")) return; await repo().setOccurrence(task.id, task.occurrenceDate, "cancelled"); refresh(); notify("这一次已跳过"); };
-  // 只改这一次（TASK_11，以前的“这一次改到别的日子”并进来了）：只在 Mac 上有
-  const postponeOccurrence = (task: TaskDisplay) => { if (task.occurrenceDate) setOccurrenceEdit({ task, future: false }); };
+  const editOccurrence = (task: TaskDisplay, scope: "once" | "future") => {
+    if (task.occurrenceDate) setOccurrenceEdit({ task, future: scope === "future" });
+  };
   const occurrenceConflicts = async (task: TaskDisplay, change: OccurrenceChange) => {
     if (!change.startTime || !task.occurrenceDate) return [];
     const others = await taskRepository.findOccurrenceConflicts(task.id, task.occurrenceDate, change.date, change.startTime, change.endTime);
@@ -459,7 +453,7 @@ export default function App() {
     else notifyFailure("⚠️ 已保存到本地，未同步云端，请检查网络");
   };
   const openDay = (date: string) => { setSelectedDate(date); setPage("today"); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const actions = { onStatusChange: changeStatus, onChecklistToggle: toggleChecklist, onDayNoteSave: saveDayNote, onWeeklyLog: logWeeklyTime, onCopy: copyTask, onEdit: editTask, onDelete: deleteTask, onEnd: endTask, onExtend: extendTask, onOccurrenceCancel: cancelOccurrence, onOccurrencePostpone: parentDevice ? postponeOccurrence : undefined, onOccurrenceRestore: parentDevice ? restoreOccurrence : undefined, unsyncedTasks, unsyncedItems, onRetrySync: retryTaskSync, onRetryItemSync: retryItemSync };
+  const actions = { onStatusChange: changeStatus, onChecklistToggle: toggleChecklist, onDayNoteSave: saveDayNote, onWeeklyLog: logWeeklyTime, onCopy: copyTask, onEdit: editTask, onDelete: deleteTask, onEnd: endTask, onExtend: extendTask, onOccurrenceCancel: cancelOccurrence, onOccurrenceEdit: parentDevice ? editOccurrence : undefined, onOccurrenceRestore: parentDevice ? restoreOccurrence : undefined, unsyncedTasks, unsyncedItems, onRetrySync: retryTaskSync, onRetryItemSync: retryItemSync };
   return <div className="min-h-screen bg-paper text-ink">
     <aside className="fixed inset-y-0 left-0 z-50 hidden w-56 flex-col overflow-y-auto bg-ink px-3 py-5 text-white desk:flex">
       <button onClick={() => setPage("today")} className="flex items-center gap-3 px-2 text-left">
@@ -490,24 +484,6 @@ export default function App() {
     {form.open && <TaskForm key={form.round ?? 0} task={form.task} initialDate={selectedDate} carry={form.carry} justAdded={form.justAdded} onClose={() => setForm({ open: false })} onSave={saveTask} onContinue={(carry, savedTitle) => setForm((current) => ({ open: true, carry, justAdded: [...(current.justAdded ?? []), savedTitle], round: (current.round ?? 0) + 1 }))} />}
     {extendTarget && <ExtendRecurringDialog task={extendTarget} onClose={() => setExtendTarget(null)} onConfirm={confirmExtend} />}
     {datePick && <DatePickDialog {...datePick} onClose={() => setDatePick(null)} />}
-    {editChoice && (
-      <Sheet title={`编辑 · ${taskShortName(editChoice)}`} onClose={() => setEditChoice(null)}>
-        <div className="grid gap-2">
-          <button type="button" onClick={() => { setOccurrenceEdit({ task: editChoice, future: false }); setEditChoice(null); }} className="min-h-14 rounded-lg bg-primary px-4 py-2.5 text-left text-white">
-            <span className="block text-sm font-semibold">只改这一次</span>
-            <span className="block text-[13px] text-white/80">只改 {Number(editChoice.occurrenceDate!.slice(5, 7))}/{Number(editChoice.occurrenceDate!.slice(8, 10))} 这一次的日期和时间</span>
-          </button>
-          <button type="button" onClick={() => { setOccurrenceEdit({ task: editChoice, future: true }); setEditChoice(null); }} className="min-h-14 rounded-lg border border-primary/30 bg-mint/40 px-4 py-2.5 text-left text-ink hover:bg-mint">
-            <span className="block text-sm font-semibold">从这一次起改时间</span>
-            <span className="block text-[13px] text-muted">这次和以后的时间一起改，之前的时间保留</span>
-          </button>
-          <button type="button" onClick={() => { const task = editChoice; setEditChoice(null); void openSeriesEdit(task); }} className="min-h-14 rounded-lg border border-ink/10 bg-white px-4 py-2.5 text-left text-ink hover:bg-mint/40">
-            <span className="block text-sm font-semibold">修改整个系列</span>
-            <span className="block text-[13px] text-muted">包括以前的安排，单独改过的那几次不变</span>
-          </button>
-        </div>
-      </Sheet>
-    )}
     {occurrenceEdit && <OccurrenceEditDialog task={occurrenceEdit.task} future={occurrenceEdit.future} onClose={() => setOccurrenceEdit(null)}
       onSave={(change) => saveOccurrence(occurrenceEdit, change)} onRestore={() => restoreOccurrence(occurrenceEdit.task)}
       checkConflicts={(change) => occurrenceConflicts(occurrenceEdit.task, change)} />}

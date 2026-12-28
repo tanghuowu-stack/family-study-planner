@@ -40,8 +40,8 @@ interface Props {
   onEnd?: (task: TaskDisplay) => void;
   onExtend?: (task: TaskDisplay) => void;
   onOccurrenceCancel?: (task: TaskDisplay) => void;
-  /** 只改这一次（TASK_11）：不传就没有这一项（iPad / 手机上不传，只在 Mac 上改） */
-  onOccurrencePostpone?: (task: TaskDisplay) => void;
+  /** 单次和后续调时（TASK_11）：仅家长设备传入 */
+  onOccurrenceEdit?: (task: TaskDisplay, scope: "once" | "future") => void;
   /** 恢复原时间（TASK_11）：改过的那一次才显示 */
   onOccurrenceRestore?: (task: TaskDisplay) => void;
   onChecklistToggle?: (task: TaskDisplay, itemId: string) => void | Promise<void>;
@@ -125,7 +125,7 @@ function ChecklistRing({ completed, total, done, label }: { completed: number; t
   );
 }
 
-export function TaskItem({ task, compact = false, viewDate, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrencePostpone, onOccurrenceRestore, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
+export function TaskItem({ task, compact = false, viewDate, weekly, collapseChecklist, dueLabel, dragHandle, unsynced, unsyncedItemIds, onStatusChange, onEdit, onDelete, onEnd, onExtend, onOccurrenceCancel, onOccurrenceEdit, onOccurrenceRestore, onChecklistToggle, onDayNoteSave, onRetrySync, onRetryItemSync, onCopy }: Props) {
   const readOnly = backfillLocked(viewDate, todayKey());
   const [menu, setMenu] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
@@ -377,7 +377,14 @@ export function TaskItem({ task, compact = false, viewDate, weekly, collapseChec
             <button onClick={() => { onCopy?.(task); setMenu(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 hover:bg-stone-50"><Copy className="h-4 w-4" />复制到日期</button>
             {task.occurrenceDate && (
               <>
-                {onOccurrencePostpone && <button onClick={() => { onOccurrencePostpone(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-violet-50">只改这一次</button>}
+                {onOccurrenceEdit && (
+                  <>
+                    <button onClick={() => { onOccurrenceEdit(task, "once"); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-violet-50">只改这一次</button>
+                    {isOccurrenceSchedule(task) && effectiveStatus !== "cancelled" && (
+                      <button onClick={() => { onOccurrenceEdit(task, "future"); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-violet-50">改今日及以后</button>
+                    )}
+                  </>
+                )}
                 {onOccurrenceRestore && task.rescheduled && <button onClick={() => { onOccurrenceRestore(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-primary hover:bg-mint">恢复原时间</button>}
                 <button onClick={() => { onOccurrenceCancel?.(task); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left hover:bg-amber-50">这一次跳过</button>
               </>

@@ -74,7 +74,7 @@ export function OccurrenceEditDialog({ task, future = false, onSave, onRestore, 
   const seriesTime = seriesStart ? `${seriesStart}${seriesEnd ? `–${seriesEnd}` : ""}` : "";
 
   return (
-    <Sheet title={`${future ? "从这一次起改时间" : "只改这一次"} · ${taskShortName(task)}`}
+    <Sheet title={`${future ? "改今日及以后" : "只改这一次"} · ${taskShortName(task)}`}
       description={future
         ? `从${dayLabel(occurrenceDate)}${date !== occurrenceDate ? `（已挪到${dayLabel(date)}）` : ""}这次起生效。之前的时间和以后单独调过的安排都保留。`
         : `原定 ${dayLabel(occurrenceDate)}${seriesTime ? ` ${seriesTime}` : ""}，其他日子不变。`} onClose={onClose}>
@@ -112,7 +112,7 @@ export function OccurrenceEditDialog({ task, future = false, onSave, onRestore, 
         {!future && onRestore && task.rescheduled
           ? <button type="button" onClick={restore} disabled={saving} className="min-h-11 flex-1 rounded-lg border border-ink/10 bg-white text-sm font-semibold text-primary disabled:opacity-50">恢复原时间</button>
           : <button type="button" onClick={onClose} className="min-h-11 flex-1 rounded-lg border border-ink/10 bg-white text-sm text-muted">取消</button>}
-        <button type="button" onClick={save} disabled={saving} className="min-h-11 flex-[2] rounded-lg bg-primary text-sm font-semibold text-white disabled:opacity-50">{saving ? "保存中…" : warnings ? "仍然保存" : future ? "保存本次及以后" : "保存这一次"}</button>
+        <button type="button" onClick={save} disabled={saving} className="min-h-11 flex-[2] rounded-lg bg-primary text-sm font-semibold text-white disabled:opacity-50">{saving ? "保存中…" : warnings ? "仍然保存" : future ? "保存今日及以后" : "保存这一次"}</button>
       </div>
     </Sheet>
   );
